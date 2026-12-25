@@ -10,6 +10,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Sort files
+        run: |
+          missing=0
+          put() {
+            src=$(find . -type f -name "$1" -not -path './.git/*' -not -path './proj/*' | head -n 1)
+            if [ -z "$src" ]; then
+              echo "::error::File not found: $1"
+              missing=1
+              return 0
+            fi
+            mkdir -p "proj/$2"
+            cp "$src" "proj/$2/$1"
+            echo "OK: $src"
+          }
+          put settings.gradle .
+          put gradle.properties .
+          put build.gradle .
+          put fabric.mod.json src/main/resources
+          put fthelper.mixins.json src/main/resources
+          put FtHelper.java src/main/java/fthelper
+          put EnemyCooldowns.java src/main/java/fthelper
+          put AuctionHighlighter.java src/main/java/fthelper
+          put HandledScreenMixin.java src/main/java/fthelper/mixin
+          put NetworkHandlerMixin.java src/main/java/fthelper/mixin
+          exit $missing
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -19,9 +45,11 @@ jobs:
         with:
           gradle-version: '8.12.1'
 
-      - run: gradle build --stacktrace
+      - name: Build mod
+        working-directory: proj
+        run: gradle build --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
           name: fthelper
-          path: build/libs/*.jar
+          path: proj/build/libs/*.jar
