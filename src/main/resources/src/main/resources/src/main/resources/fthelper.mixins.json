@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "fthelper.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["HandledScreenMixin", "NetworkHandlerMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
