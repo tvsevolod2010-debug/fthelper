@@ -23,10 +23,9 @@ public final class AuctionHighlighter {
             "за\\s*(1|шт|ед)", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern FORMAT = Pattern.compile("§.");
 
-    private static final int BEST = 0xAA00FF55;   // самый дешёвый
-    private static final int CLOSE = 0x88FFDD00;  // дороже не больше чем на 10%
+    // Самый дешёвый, чуть дороже, ещё чуть дороже
+    private static final int[] COLORS = {0xB000FF55, 0xA0FFDD00, 0xA0FF7A1A};
 
-    // Сравниваем только действительно одинаковые предметы
     private record Kind(Item item, String name, Object enchants, Object book,
                         Object potion, Object container) {}
     private record Lot(int slotId, ItemStack stack, double unitPrice) {}
@@ -81,29 +80,44 @@ public final class AuctionHighlighter {
             return;
         }
 
-        Map<Kind, List<Lot>> groups = new HashMap<>();
+        List<Lot> all = new ArrayList<>();
+        Set<Item> items = new HashSet<>();
         for (Slot slot : screen.getScreenHandler().slots) {
             if (slot.inventory instanceof PlayerInventory || !slot.hasStack()) continue;
             ItemStack stack = slot.getStack();
             long price = price(stack);
             if (price <= 0) continue;
-            groups.computeIfAbsent(kind(stack), k -> new ArrayList<>())
-                    .add(new Lot(slot.id, stack, (double) price / stack.getCount()));
+            all.add(new Lot(slot.id, stack, (double) price / stack.getCount()));
+            items.add(stack.getItem());
+        }
+
+        Collection<List<Lot>> groups;
+        if (items.size() == 1) {
+            groups = List.of(all); // поиск одного предмета: сравниваем всю страницу
+        } else {
+            Map<Kind, List<Lot>> byKind = new HashMap<>();
+            for (Lot lot : all) {
+                byKind.computeIfAbsent(kind(lot.stack()), k -> new ArrayList<>()).add(lot);
+            }
+            groups = byKind.values();
         }
 
         Map<Integer, Integer> newColors = new HashMap<>();
         Map<ItemStack, Integer> newDiscounts = new IdentityHashMap<>();
-        for (List<Lot> lots : groups.values()) {
-            if (lots.size() < 2) continue;                  // не с чем сравнивать
+        for (List<Lot> lots : groups) {
+            if (lots.size() < 2) continue; // не с чем сравнивать
             lots.sort(Comparator.comparingDouble(Lot::unitPrice));
-            double min = lots.get(0).unitPrice();
-            double max = lots.get(lots.size() - 1).unitPrice();
-            if (max <= min * 1.0001) continue;              // все стоят одинаково
-
             double median = median(lots);
+
+            // Лоты с одинаковой ценой получают один цвет
+            int level = 0;
+            double levelPrice = lots.get(0).unitPrice();
             for (Lot lot : lots) {
-                if (lot.unitPrice() <= min * 1.0001) newColors.put(lot.slotId(), BEST);
-                else if (lot.unitPrice() <= min * 1.10) newColors.put(lot.slotId(), CLOSE);
+                if (lot.unitPrice() > levelPrice * 1.0001) {
+                    level++;
+                    levelPrice = lot.unitPrice();
+                }
+                if (level < COLORS.length) newColors.put(lot.slotId(), COLORS[level]);
 
                 int percent = (int) Math.round((1 - lot.unitPrice() / median) * 100);
                 if (lots.size() >= 3 && percent >= 5) newDiscounts.put(lot.stack(), percent);
