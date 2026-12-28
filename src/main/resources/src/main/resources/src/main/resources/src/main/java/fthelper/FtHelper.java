@@ -7,10 +7,13 @@ import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.ingame.GenericContainerScreen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
@@ -32,10 +35,13 @@ import java.util.function.Consumer;
 
 public class FtHelper implements ClientModInitializer {
     static boolean timers = true;
+    static boolean own = true;
     static boolean totems = true;
     static boolean auction = true;
     static int hudX = 6;
     static int hudY = 40;
+
+    private static boolean greeted;
 
     private static final Path FILE =
             FabricLoader.getInstance().getConfigDir().resolve("fthelper.properties");
@@ -53,17 +59,22 @@ public class FtHelper implements ClientModInitializer {
                 save();
                 status(mc, "Таймеры", timers);
             }
-            while (auctionKey.wasPressed()) {
-                auction = !auction;
-                save();
-                status(mc, "Подсветка аукциона", auction);
-            }
+            while (auctionKey.wasPressed()) toggleAuction(mc);
+
             boolean openMenu = false;
             while (menuKey.wasPressed()) openMenu = true;
             if (openMenu) mc.setScreen(new SettingsScreen());
 
             EnemyCooldowns.tick(mc);
-            if (auction) AuctionHighlighter.tick(mc);
+            AuctionHighlighter.tick(mc);
+        });
+
+        // Обычные бинды не работают при открытом сундуке, поэтому ловим клавишу отдельно
+        ScreenEvents.AFTER_INIT.register((mc, screen, width, height) -> {
+            if (!(screen instanceof GenericContainerScreen)) return;
+            ScreenKeyboardEvents.afterKeyPress(screen).register((s, code, scancode, modifiers) -> {
+                if (auctionKey.matchesKey(code, scancode)) toggleAuction(mc);
+            });
         });
 
         ClientEntityEvents.ENTITY_LOAD.register((entity, world) -> {
@@ -83,21 +94,34 @@ public class FtHelper implements ClientModInitializer {
         ItemTooltipCallback.EVENT.register((stack, context, type, lines) -> {
             if (!auction) return;
             long price = AuctionHighlighter.price(stack);
-            if (price > 0 && stack.getCount() > 1) {
+            if (price <= 0) return;
+            if (stack.getCount() > 1) {
                 lines.add(Text.literal(String.format("За штуку: %,d", price / stack.getCount()))
                         .formatted(Formatting.GREEN));
+            }
+            int discount = AuctionHighlighter.discount(stack);
+            if (discount > 0) {
+                lines.add(Text.literal("Дешевле обычной цены на странице на " + discount + "%")
+                        .formatted(Formatting.GOLD));
             }
         });
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, mc) -> mc.execute(() -> {
-            if (mc.player != null) {
-                mc.player.sendMessage(Text.literal("[FT Helper] Мод работает. Меню: правый Shift")
-                        .formatted(Formatting.GREEN), false);
-            }
+            EnemyCooldowns.clear();
+            if (greeted || mc.player == null) return;
+            greeted = true;
+            mc.player.sendMessage(Text.literal("[FT Helper] Мод работает. Меню: правый Shift")
+                    .formatted(Formatting.GREEN), false);
         }));
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) ->
                 mc.execute(EnemyCooldowns::clear));
+    }
+
+    private static void toggleAuction(MinecraftClient mc) {
+        auction = !auction;
+        save();
+        status(mc, "Подсветка аукциона", auction);
     }
 
     private static KeyBinding key(String name, int code) {
@@ -117,8 +141,10 @@ public class FtHelper implements ClientModInitializer {
         try (Reader reader = Files.newBufferedReader(FILE)) {
             p.load(reader);
             timers = Boolean.parseBoolean(p.getProperty("timers", "true"));
+            own = Boolean.parseBoolean(p.getProperty("own", "true"));
             totems = Boolean.parseBoolean(p.getProperty("totems", "true"));
             auction = Boolean.parseBoolean(p.getProperty("auction", "true"));
+            EnemyCooldowns.loadDurations(p);
             hudX = Integer.parseInt(p.getProperty("hudX", "6"));
             hudY = Integer.parseInt(p.getProperty("hudY", "40"));
         } catch (IOException | IllegalArgumentException e) {
@@ -129,10 +155,12 @@ public class FtHelper implements ClientModInitializer {
     static void save() {
         Properties p = new Properties();
         p.setProperty("timers", String.valueOf(timers));
+        p.setProperty("own", String.valueOf(own));
         p.setProperty("totems", String.valueOf(totems));
         p.setProperty("auction", String.valueOf(auction));
         p.setProperty("hudX", String.valueOf(hudX));
         p.setProperty("hudY", String.valueOf(hudY));
+        EnemyCooldowns.saveDurations(p);
         try (Writer writer = Files.newBufferedWriter(FILE)) {
             p.store(writer, "FT Helper");
         } catch (IOException e) {
@@ -153,13 +181,14 @@ public class FtHelper implements ClientModInitializer {
         protected void init() {
             int y = height / 2 - 60;
             toggle(y, "Таймеры противников", () -> timers, v -> timers = v);
-            toggle(y + 24, "Счётчик тотемов", () -> totems, v -> totems = v);
-            toggle(y + 48, "Подсветка аукциона", () -> auction, v -> auction = v);
-            button(y + 72, "Вернуть HUD на место", b -> {
+            toggle(y + 24, "Мои кулдауны", () -> own, v -> own = v);
+            toggle(y + 48, "Счётчик тотемов", () -> totems, v -> totems = v);
+            toggle(y + 72, "Подсветка аукциона", () -> auction, v -> auction = v);
+            button(y + 96, "Вернуть HUD на место", b -> {
                 hudX = 6;
                 hudY = 40;
             });
-            button(y + 104, "Готово", b -> close());
+            button(y + 126, "Готово", b -> close());
         }
 
         private void button(int y, String name, ButtonWidget.PressAction action) {
