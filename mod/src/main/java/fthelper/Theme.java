@@ -337,10 +337,10 @@ final class Theme {
         matrices.pop();
     }
 
-    /** Значок FT. */
+    /** Значок мода. */
     static void logo(DrawContext ctx, int x, int y) {
         round(ctx, x, y, 17, 12, 3, accent(), 0xFF000000 | mix(accent(), 0x000000, 0.22f));
-        ctx.drawText(font(), "FT", x + 3, y + 2, 0xFF101722, false);
+        ctx.drawText(font(), "TH", x + 3, y + 2, 0xFF101722, false);
     }
 
     private Theme() {}

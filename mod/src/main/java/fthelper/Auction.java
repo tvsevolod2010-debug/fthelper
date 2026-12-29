@@ -676,7 +676,7 @@ public final class Auction {
             Toasts.show("report", ItemStack.EMPTY, "Открой аукцион", "отчёт делается по нему", Theme.YELLOW);
             return;
         }
-        StringBuilder out = new StringBuilder("FT Helper, отчёт об аукционе\n");
+        StringBuilder out = new StringBuilder("TrepHelper, отчёт об аукционе\n");
         out.append("Окно: ").append(readable(current.getTitle().getString())).append('\n');
         out.append("Предметов: ").append(items).append(", с ценой: ").append(lots.size()).append('\n');
         int shown = 0;

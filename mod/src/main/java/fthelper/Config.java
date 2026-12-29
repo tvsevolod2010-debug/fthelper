@@ -138,7 +138,7 @@ final class Config {
         try (Reader reader = Files.newBufferedReader(FILE)) {
             p.load(reader);
         } catch (IOException | IllegalArgumentException e) {
-            System.err.println("[FT Helper] Не удалось прочитать настройки: " + e);
+            System.err.println("[TrepHelper] Не удалось прочитать настройки: " + e);
             return;
         }
         for (Flag f : FLAGS) f.on = Boolean.parseBoolean(p.getProperty(f.id, String.valueOf(f.standard)));
@@ -157,7 +157,7 @@ final class Config {
         Target.store(p);
         StringWriter text = new StringWriter();
         try {
-            p.store(text, "FT Helper");
+            p.store(text, "TrepHelper");
         } catch (IOException e) {
             return; // StringWriter не падает
         }

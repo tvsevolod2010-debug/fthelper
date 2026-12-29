@@ -85,7 +85,7 @@ public class FtHelper implements ClientModInitializer {
             clear();
             if (greeted || mc.player == null) return;
             greeted = true;
-            mc.player.sendMessage(Text.literal("[FT Helper] Меню: правый Shift")
+            mc.player.sendMessage(Text.literal("[TrepHelper] Меню: правый Shift")
                     .formatted(Formatting.AQUA), false);
         }));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> mc.execute(() -> {
@@ -172,6 +172,6 @@ public class FtHelper implements ClientModInitializer {
 
     private static KeyBinding key(String name, int code) {
         return KeyBindingHelper.registerKeyBinding(
-                new KeyBinding(name, InputUtil.Type.KEYSYM, code, "FT Helper"));
+                new KeyBinding(name, InputUtil.Type.KEYSYM, code, "TrepHelper"));
     }
 }

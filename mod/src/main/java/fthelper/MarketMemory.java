@@ -119,7 +119,7 @@ final class MarketMemory {
             Files.writeString(temp, text, StandardCharsets.UTF_8);
             Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            System.err.println("[FT Helper] Не удалось сохранить " + file + ": " + e);
+            System.err.println("[TrepHelper] Не удалось сохранить " + file + ": " + e);
         }
     }
 
@@ -143,7 +143,7 @@ final class MarketMemory {
                 }
             }
         } catch (IOException e) {
-            System.err.println("[FT Helper] Не удалось прочитать " + file + ": " + e);
+            System.err.println("[TrepHelper] Не удалось прочитать " + file + ": " + e);
         }
     }
 }

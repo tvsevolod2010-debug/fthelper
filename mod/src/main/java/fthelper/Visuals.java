@@ -40,7 +40,7 @@ final class Visuals {
             gammaField.set(gamma, BRIGHT);
         } catch (ReflectiveOperationException e) {
             gammaFailed = true;
-            System.err.println("[FT Helper] Яркость недоступна: " + e);
+            System.err.println("[TrepHelper] Яркость недоступна: " + e);
         }
     }
 

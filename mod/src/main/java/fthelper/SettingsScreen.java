@@ -82,7 +82,7 @@ final class SettingsScreen extends Screen {
     private int high;
 
     SettingsScreen() {
-        super(Text.literal("FT Helper"));
+        super(Text.literal("TrepHelper"));
     }
 
     @Override
@@ -495,13 +495,14 @@ final class SettingsScreen extends Screen {
     private void window(DrawContext ctx, double mouseX, double mouseY) {
         Theme.window(ctx, 0, 0, W, high);
         Theme.logo(ctx, 8, 7);
-        Theme.text(ctx, tab.title, RAIL + 8, 9, Theme.main());
+        Theme.text(ctx, "TrepHelper", RAIL + 8, 9, Theme.main());
+        Theme.small(ctx, tab.title, RAIL + 13 + Theme.width("TrepHelper"), 10.5f, Theme.accentText());
         boolean closing = mouseX >= W - 20 && mouseY >= 0 && mouseY < HEAD - 3;
         if (closing) Theme.round(ctx, W - 21, 6, 14, 14, 4, Theme.alpha(Theme.RED, 0.45f));
         Theme.textCenter(ctx, "×", W - 14, 9, closing ? Theme.main() : Theme.muted());
         // Точки показывают, что за шапку можно тащить
         for (int i = 0; i < 3; i++) {
-            Theme.round(ctx, W / 2 + 18 + i * 5, 11, 2, 2, 1,
+            Theme.round(ctx, W / 2 + 40 + i * 5, 11, 2, 2, 1,
                     drag == Drag.WINDOW ? Theme.accent() : Theme.track());
         }
 

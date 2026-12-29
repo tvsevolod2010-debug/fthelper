@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "id": "fthelper",
-  "version": "2.1.6",
-  "name": "FT Helper",
+  "version": "2.1.7",
+  "name": "TrepHelper",
   "environment": "client",
   "entrypoints": { "client": ["fthelper.FtHelper"] },
   "mixins": ["fthelper.mixins.json"],
