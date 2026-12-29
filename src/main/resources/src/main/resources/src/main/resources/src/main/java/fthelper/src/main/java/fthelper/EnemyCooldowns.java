@@ -21,18 +21,22 @@ public final class EnemyCooldowns {
     private static final int EAT_TICKS = 30;
     private static final int MIN_COOLDOWN_TICKS = 21; // короче секунды не показываем
     private static final long UNKNOWN_SHOW_MS = 15_000;
+    private static final long READY_SHOW_MS = 2_000;   // сколько горит "готов!"
     private static final long POPS_SHOW_MS = 60_000;
     private static final long HIT_LOCK_MS = 15_000;    // после удара прицел цель не меняет
     private static final long TARGET_LOST_MS = 30_000; // забываем цель, если её не видно
     private static final int MAX_ROWS = 5;
     private static final int ROW_HEIGHT = 18;
+    private static final int SNAP = 4;
     private static final String PREFIX = "cd.";
     private static final int RED = 0xFFFF6B6B;
+    private static final int YELLOW = 0xFFFFC857;
 
     private enum Panel {
         TOTEMS("totems", 6, 40),
-        ENEMIES("enemies", 6, 70),
-        POPS("pops", 130, 40);
+        ENEMIES("enemies", 6, 98),
+        POPS("pops", 100, 40),
+        SWAP("swap", 6, 69);
 
         final String id;
         final int defaultX;
@@ -59,6 +63,7 @@ public final class EnemyCooldowns {
                 case TOTEMS -> FtHelper.totems;
                 case ENEMIES -> FtHelper.timers;
                 case POPS -> FtHelper.pops;
+                case SWAP -> FtHelper.swapPanel && FtHelper.autoSwap;
             };
         }
 
@@ -72,7 +77,7 @@ public final class EnemyCooldowns {
     private record Eating(Item item, int ticks) {}
     private record Pops(int count, long time) {}
     // progress < 0 означает строку без полоски
-    private record Row(Item icon, String text, String value, int color, float progress) {}
+    private record Row(ItemStack icon, String text, String value, int color, float progress) {}
 
     private static final Map<Key, Long> USES = new LinkedHashMap<>();
     private static final Map<UUID, Eating> EATING = new HashMap<>();
@@ -123,8 +128,7 @@ public final class EnemyCooldowns {
     }
 
     static void hit(PlayerEntity player) {
-        MinecraftClient mc = MinecraftClient.getInstance();
-        if (player == mc.player) return;
+        if (player == MinecraftClient.getInstance().player) return;
         lastHit = System.currentTimeMillis();
         setTarget(player);
     }
@@ -172,8 +176,10 @@ public final class EnemyCooldowns {
             if (present.contains(target)) targetSeen = time;
             else if (time - targetSeen > TARGET_LOST_MS) target = null;
         }
-        USES.entrySet().removeIf(e -> time - e.getValue()
-                > DURATIONS.getOrDefault(e.getKey().item(), UNKNOWN_SHOW_MS));
+        USES.entrySet().removeIf(e -> {
+            Long total = DURATIONS.get(e.getKey().item());
+            return time - e.getValue() > (total == null ? UNKNOWN_SHOW_MS : total + READY_SHOW_MS);
+        });
         POPS.values().removeIf(p -> time - p.time() > POPS_SHOW_MS);
     }
 
@@ -272,12 +278,30 @@ public final class EnemyCooldowns {
 
     static void drag(DrawContext ctx, int mouseX, int mouseY) {
         if (dragged != null) {
-            dragged.x = clamp((int) (mouseX - grabX), ctx.getScaledWindowWidth() - dragged.w);
-            dragged.y = clamp((int) (mouseY - grabY), ctx.getScaledWindowHeight() - dragged.h);
+            dragged.x = snap((int) (mouseX - grabX), dragged.w, ctx.getScaledWindowWidth(), true);
+            dragged.y = snap((int) (mouseY - grabY), dragged.h, ctx.getScaledWindowHeight(), false);
             return;
         }
         Panel p = at(mouseX, mouseY);
         if (p != null) outline(ctx, p.drawX - 2, p.drawY - 2, p.w + 4, p.h + 4);
+    }
+
+    // Прилипание к краям, центру экрана и соседним панелям
+    private static int snap(int value, int size, int max, boolean horizontal) {
+        List<Integer> lines = new ArrayList<>(List.of(4, (max - size) / 2, max - size - 4));
+        for (Panel p : Panel.values()) {
+            if (p == dragged || p.w == 0) continue;
+            int start = horizontal ? p.drawX : p.drawY;
+            int length = horizontal ? p.w : p.h;
+            lines.add(start);
+            lines.add(start + length - size);
+            lines.add(start + length + 4);
+            lines.add(start - size - 4);
+        }
+        for (int line : lines) {
+            if (Math.abs(value - line) <= SNAP) return clamp(line, max - size);
+        }
+        return clamp(value, max - size);
     }
 
     private static int clamp(int value, int max) {
@@ -304,40 +328,55 @@ public final class EnemyCooldowns {
         switch (panel) {
             case TOTEMS -> {
                 int count = mc.player.getInventory().count(Items.TOTEM_OF_UNDYING);
-                rows.add(new Row(Items.TOTEM_OF_UNDYING, "Тотемы", String.valueOf(count),
-                        count == 0 ? RED : Theme.main(), -1));
+                int color = count == 0 ? RED : count == 1 ? YELLOW : Theme.main();
+                rows.add(new Row(new ItemStack(Items.TOTEM_OF_UNDYING), "Тотемы",
+                        String.valueOf(count), color, -1));
+            }
+            case SWAP -> {
+                ItemStack next = FtHelper.swapNext;
+                if (!next.isEmpty()) {
+                    String name = mc.textRenderer.trimToWidth(next.getName().getString(), 110);
+                    rows.add(new Row(next, name, FtHelper.swapReady ? "готов" : "в инвентаре",
+                            FtHelper.swapReady ? Theme.main() : YELLOW, -1));
+                } else if (edit) {
+                    rows.add(new Row(new ItemStack(Items.PLAYER_HEAD), "Следующий свап", "готов",
+                            Theme.main(), -1));
+                }
             }
             case ENEMIES -> {
                 long time = System.currentTimeMillis();
                 for (Map.Entry<Key, Long> e : USES.entrySet()) {
                     if (!e.getKey().player().equals(target)) continue;
-                    Item item = e.getKey().item();
-                    String name = new ItemStack(item).getName().getString();
+                    ItemStack icon = new ItemStack(e.getKey().item());
+                    String name = icon.getName().getString();
                     long passed = time - e.getValue();
-                    Long total = DURATIONS.get(item);
-                    if (total != null) {
-                        long left = Math.max(0, total - passed);
-                        rows.add(new Row(item, name,
+                    Long total = DURATIONS.get(e.getKey().item());
+                    if (total == null) {
+                        rows.add(new Row(icon, name, passed / 1000 + "с назад",
+                                Theme.muted(), -1));
+                    } else if (passed >= total) {
+                        rows.add(new Row(icon, name, "готов!", RED, -1));
+                    } else {
+                        long left = total - passed;
+                        rows.add(new Row(icon, name,
                                 String.format(Locale.ROOT, "%.1fс", left / 1000.0),
                                 Theme.main(), (float) left / total));
-                    } else {
-                        rows.add(new Row(item, name, passed / 1000 + "с назад",
-                                Theme.muted(), -1));
                     }
                 }
                 Collections.reverse(rows); // свежие сверху
                 if (rows.size() > MAX_ROWS) rows = rows.subList(0, MAX_ROWS);
                 if (edit && rows.isEmpty()) {
-                    rows.add(new Row(Items.ENDER_PEARL, "Пример", "8.4с", Theme.main(), 0.6f));
-                    rows.add(new Row(Items.GOLDEN_APPLE, "Пример", "3с назад", Theme.muted(), -1));
+                    rows.add(new Row(new ItemStack(Items.ENDER_PEARL), "Пример", "8.4с",
+                            Theme.main(), 0.6f));
+                    rows.add(new Row(new ItemStack(Items.GOLDEN_APPLE), "Пример", "готов!",
+                            RED, -1));
                 }
             }
             case POPS -> {
                 Pops pops = target == null ? null : POPS.get(target);
                 if (pops != null || edit) {
-                    rows.add(new Row(Items.TOTEM_OF_UNDYING, "Снято у цели",
-                            String.valueOf(pops == null ? 2 : pops.count()),
-                            Theme.main(), -1));
+                    rows.add(new Row(new ItemStack(Items.TOTEM_OF_UNDYING), "Снято у цели",
+                            String.valueOf(pops == null ? 2 : pops.count()), Theme.main(), -1));
                 }
             }
         }
@@ -370,15 +409,15 @@ public final class EnemyCooldowns {
         }
         int rowY = y + 4 + titleHeight;
         for (Row row : rows) {
-            ctx.drawItem(new ItemStack(row.icon()), x + 6, rowY);
+            ctx.drawItem(row.icon(), x + 6, rowY);
             Theme.text(ctx, mc.textRenderer, row.text(), x + 27, rowY + 4, row.color());
             Theme.text(ctx, mc.textRenderer, row.value(),
                     x + w - 7 - mc.textRenderer.getWidth(row.value()), rowY + 4, row.color());
             if (row.progress() >= 0) {
                 int barWidth = w - 34;
                 ctx.fill(x + 27, rowY + 14, x + 27 + barWidth, rowY + 16, Theme.track());
-                ctx.fill(x + 27, rowY + 14,
-                        x + 27 + Math.round(barWidth * row.progress()), rowY + 16, Theme.accent());
+                ctx.fill(x + 27, rowY + 14, x + 27 + Math.round(barWidth * row.progress()),
+                        rowY + 16, row.progress() < 0.2f ? RED : Theme.accent());
             }
             rowY += ROW_HEIGHT;
         }
