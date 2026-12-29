@@ -1,6 +1,8 @@
 package fthelper;
 
+import fthelper.FtHelper.Theme;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.ingame.GenericContainerScreen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.component.DataComponentTypes;
@@ -28,9 +30,13 @@ public final class AuctionHighlighter {
     private static final Pattern MONEY_BEFORE = Pattern.compile("[$¤₽€]\\s*" + NUMBER);
     private static final Pattern MONEY_AFTER = Pattern.compile(
             NUMBER + "\\s*(?:[$¤₽€]|монет)");
+    // Запасной вариант только для /ah: любое число вида 1,000 или 1 000 000
+    private static final Pattern BIG_NUMBER = Pattern.compile(
+            "(?<![0-9])([0-9]{1,3}(?:[ .,'_][0-9]{3})+)()(?![0-9])");
     private static final Pattern PER_ITEM = Pattern.compile("за\\s*(?:1\\s*)?(?:шт|ед)");
     private static final Pattern NOT_PRICE = Pattern.compile("баланс|комисси|налог");
     private static final Pattern FORMAT = Pattern.compile("§.");
+    private static final Pattern HIDDEN = Pattern.compile("[\\p{Cf}\\p{Mn}]");
 
     // Латинские и стилизованные буквы, похожие на русские
     private static final String LOOKALIKE = "aceopxyktmhbᴀᴄᴇᴏᴘᴋᴛᴍʜʙ";
@@ -44,11 +50,19 @@ public final class AuctionHighlighter {
     private static Map<ItemStack, Integer> discounts = Map.of();
     // Цена считается один раз для каждого лота, а не каждый тик
     private static Map<ItemStack, Long> prices = new IdentityHashMap<>();
+    private static boolean auctionScreen;
+    private static long commandTime;
 
-    // Для проверки в меню
+    // Для проверки
     static int lastItems;
     static int lastPrices;
     private static List<String> sample = List.of();
+
+    static void onCommand(String command) {
+        if (command.equals("ah") || command.startsWith("ah ")) {
+            commandTime = System.currentTimeMillis();
+        }
+    }
 
     public static long price(ItemStack stack) {
         Long cached = prices.get(stack);
@@ -58,12 +72,22 @@ public final class AuctionHighlighter {
     private static long read(ItemStack stack) {
         LoreComponent lore = stack.get(DataComponentTypes.LORE);
         if (lore == null) return -1;
-        List<String> lines = new ArrayList<>();
+        List<String> whole = new ArrayList<>();
+        List<String> perItem = new ArrayList<>();
         for (Text line : lore.lines()) {
             String s = normalize(line.getString());
-            if (!PER_ITEM.matcher(s).find() && !NOT_PRICE.matcher(s).find()) lines.add(s);
+            if (NOT_PRICE.matcher(s).find()) continue;
+            (PER_ITEM.matcher(s).find() ? perItem : whole).add(s);
         }
-        for (Pattern pattern : List.of(BY_WORD, MONEY_BEFORE, MONEY_AFTER)) {
+        long value = search(whole, BY_WORD, MONEY_BEFORE, MONEY_AFTER);
+        if (value > 0) return value;
+        value = search(perItem, MONEY_BEFORE, MONEY_AFTER);
+        if (value > 0) return value * stack.getCount();
+        return auctionScreen ? search(whole, BIG_NUMBER) : -1;
+    }
+
+    private static long search(List<String> lines, Pattern... patterns) {
+        for (Pattern pattern : patterns) {
             for (String line : lines) {
                 Matcher m = pattern.matcher(line);
                 if (!m.find()) continue;
@@ -75,19 +99,22 @@ public final class AuctionHighlighter {
     }
 
     private static String normalize(String text) {
-        String s = Normalizer.normalize(FORMAT.matcher(text).replaceAll(""), Normalizer.Form.NFKC)
-                .toLowerCase(Locale.ROOT).replace("price", "цена");
+        String s = Normalizer.normalize(FORMAT.matcher(text).replaceAll(""), Normalizer.Form.NFKC);
+        s = HIDDEN.matcher(s).replaceAll("").toLowerCase(Locale.ROOT).replace("price", "цена");
         StringBuilder result = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
-            int index = LOOKALIKE.indexOf(s.charAt(i));
-            result.append(index >= 0 ? CYRILLIC.charAt(index) : s.charAt(i));
+            char c = s.charAt(i);
+            int index = LOOKALIKE.indexOf(c);
+            if (index >= 0) result.append(CYRILLIC.charAt(index));
+            else if (Character.isDigit(c)) result.append((char) ('0' + Character.digit(c, 10)));
+            else result.append(c);
         }
         return result.toString();
     }
 
     private static long parse(String number, String suffix) {
         try {
-            if (suffix != null) {
+            if (suffix != null && !suffix.isEmpty()) {
                 double multiplier = suffix.equals("к") || suffix.equals("тыс") ? 1_000 : 1_000_000;
                 String n = number.replaceAll("[^0-9.,]", "").replace(',', '.');
                 return Math.round(Double.parseDouble(n) * multiplier);
@@ -110,11 +137,19 @@ public final class AuctionHighlighter {
 
     public static void tick(MinecraftClient mc) {
         if (!FtHelper.auction || !(mc.currentScreen instanceof HandledScreen<?> screen)) {
+            auctionScreen = false;
             if (!colors.isEmpty()) colors = Map.of();
             if (!discounts.isEmpty()) discounts = Map.of();
             if (!prices.isEmpty()) prices = new IdentityHashMap<>();
             return;
         }
+
+        boolean container = screen instanceof GenericContainerScreen;
+        String title = normalize(screen.getTitle().getString());
+        boolean isAuction = container && (title.contains("аукцион") || title.contains("поиск")
+                || System.currentTimeMillis() - commandTime < 60_000);
+        if (isAuction != auctionScreen) prices = new IdentityHashMap<>();
+        auctionScreen = isAuction;
 
         List<ItemStack> stacks = new ArrayList<>();
         List<Lot> lots = new ArrayList<>();
@@ -131,9 +166,7 @@ public final class AuctionHighlighter {
             items.add(stack.getItem());
         }
         prices = newPrices;
-        if (screen instanceof GenericContainerScreen && !stacks.isEmpty()) {
-            remember(stacks, lots.size());
-        }
+        if (container && !stacks.isEmpty()) remember(stacks, lots.size());
 
         Map<Integer, Integer> newColors = new HashMap<>();
         Map<ItemStack, Integer> newDiscounts = new IdentityHashMap<>();
@@ -192,14 +225,43 @@ public final class AuctionHighlighter {
             best = stack;
             most = lore.lines().size();
         }
-        if (best == null) {
-            sample = List.of();
-            return;
-        }
         List<String> lines = new ArrayList<>();
-        lines.add(best.getName().getString());
-        for (Text line : best.get(DataComponentTypes.LORE).lines()) lines.add(line.getString());
+        if (best != null) {
+            lines.add(readable(best.getName().getString()));
+            for (Text line : best.get(DataComponentTypes.LORE).lines()) {
+                if (!line.getString().isBlank()) lines.add(readable(line.getString()));
+            }
+        }
         sample = lines;
+    }
+
+    // Необычные символы показываем кодом, чтобы их было видно на скрине
+    private static String readable(String text) {
+        StringBuilder result = new StringBuilder();
+        for (char c : text.toCharArray()) {
+            boolean normal = c >= ' ' && c <= '~' || c >= 'А' && c <= 'я' || c == 'ё' || c == 'Ё';
+            if (normal) result.append(c);
+            else result.append(String.format("<%04X>", (int) c));
+        }
+        return result.toString();
+    }
+
+    // Надпись поверх аукциона: сколько цен узнали, а если ни одной, то строки лота
+    static void overlay(DrawContext ctx, MinecraftClient mc) {
+        if (!FtHelper.auction || !auctionScreen) return;
+        List<String> lines = new ArrayList<>();
+        lines.add("FT Helper: предметов " + lastItems + ", с ценой " + lastPrices);
+        if (lastPrices == 0 && lastItems > 0) {
+            lines.add("Цену не узнал, пришли скрин:");
+            lines.addAll(sample.size() > 16 ? sample.subList(0, 16) : sample);
+        }
+        int w = 0;
+        for (String line : lines) w = Math.max(w, mc.textRenderer.getWidth(line));
+        Theme.glass(ctx, 4, 4, w + 12, lines.size() * 10 + 8);
+        for (int i = 0; i < lines.size(); i++) {
+            Theme.text(ctx, mc.textRenderer, lines.get(i), 10, 9 + i * 10,
+                    i == 0 ? Theme.accentText() : Theme.main());
+        }
     }
 
     static void printSample(MinecraftClient mc) {
@@ -213,7 +275,11 @@ public final class AuctionHighlighter {
     }
 
     public static int color(Slot slot) {
-        return colors.getOrDefault(slot.id, 0);
+        int color = colors.getOrDefault(slot.id, 0);
+        if (color != COLORS[0]) return color;
+        // Самый дешёвый плавно мигает
+        double wave = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 200.0);
+        return (int) (0x70 + 0x80 * wave) << 24 | color & 0xFFFFFF;
     }
 
     // На сколько процентов лот дешевле обычной цены на странице, 0 если не дешевле
