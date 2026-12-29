@@ -5,6 +5,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientEntityEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
@@ -16,6 +17,7 @@ import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.ChatScreen;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.ingame.GenericContainerScreen;
 import net.minecraft.client.gui.screen.narration.NarrationMessageBuilder;
 import net.minecraft.client.gui.widget.PressableWidget;
 import net.minecraft.client.gui.widget.SliderWidget;
@@ -41,6 +43,7 @@ import org.lwjgl.glfw.GLFW;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -60,8 +63,13 @@ public class FtHelper implements ClientModInitializer {
     static boolean timers = true;
     static boolean pops = true;
     static boolean totems = true;
+    static boolean swapPanel = true;
     static boolean autoSwap = true;
     static boolean auction = true; // на FunTime за это могут забанить
+
+    // Для панели "Следующий свап"
+    static ItemStack swapNext = ItemStack.EMPTY;
+    static boolean swapReady;
 
     private static boolean greeted;
     private static boolean swapHeld;
@@ -78,6 +86,8 @@ public class FtHelper implements ClientModInitializer {
         hudKey = key("Таймеры противников", GLFW.GLFW_KEY_H);
         swapKey = key("Автосвап", GLFW.GLFW_KEY_V);
 
+        ClientTickEvents.START_CLIENT_TICK.register(AutoSwap::holdStill);
+
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (hudKey.wasPressed()) {
                 timers = !timers;
@@ -86,11 +96,13 @@ public class FtHelper implements ClientModInitializer {
                         timers ? Formatting.GREEN : Formatting.RED);
             }
 
+            AutoSwap.tick(mc);
             // Одно нажатие = один свап, удержание не спамит
             boolean swap = false;
             while (swapKey.wasPressed()) swap = true;
-            if (swap && !swapHeld && autoSwap) AutoSwap.run(mc);
+            if (swap && !swapHeld && autoSwap) AutoSwap.press(mc);
             swapHeld = swapKey.isPressed();
+            AutoSwap.refresh(mc);
 
             boolean openMenu = false;
             while (menuKey.wasPressed()) openMenu = true;
@@ -100,21 +112,28 @@ public class FtHelper implements ClientModInitializer {
             AuctionHighlighter.tick(mc);
         });
 
-        // В чате панели двигаются мышкой, а колёсико меняет размер
+        ClientSendMessageEvents.COMMAND.register(AuctionHighlighter::onCommand);
+
         ScreenEvents.AFTER_INIT.register((mc, screen, width, height) -> {
-            if (!(screen instanceof ChatScreen)) return;
-            ScreenMouseEvents.allowMouseClick(screen).register((s, x, y, button) ->
-                    !(button == 0 && EnemyCooldowns.grab(x, y)));
-            ScreenMouseEvents.allowMouseScroll(screen).register((s, x, y, horizontal, vertical) ->
-                    !EnemyCooldowns.resize(x, y, vertical));
-            ScreenMouseEvents.beforeMouseRelease(screen).register((s, x, y, button) ->
-                    EnemyCooldowns.release());
-            ScreenEvents.afterRender(screen).register((s, ctx, x, y, delta) ->
-                    EnemyCooldowns.drag(ctx, x, y));
-            ScreenEvents.remove(screen).register(s -> {
-                EnemyCooldowns.release();
-                save();
-            });
+            if (screen instanceof GenericContainerScreen) {
+                ScreenEvents.afterRender(screen).register((s, ctx, x, y, delta) ->
+                        AuctionHighlighter.overlay(ctx, mc));
+            }
+            // В чате панели двигаются мышкой, а колёсико меняет размер
+            if (screen instanceof ChatScreen) {
+                ScreenMouseEvents.allowMouseClick(screen).register((s, x, y, button) ->
+                        !(button == 0 && EnemyCooldowns.grab(x, y)));
+                ScreenMouseEvents.allowMouseScroll(screen).register(
+                        (s, x, y, horizontal, vertical) -> !EnemyCooldowns.resize(x, y, vertical));
+                ScreenMouseEvents.beforeMouseRelease(screen).register((s, x, y, button) ->
+                        EnemyCooldowns.release());
+                ScreenEvents.afterRender(screen).register((s, ctx, x, y, delta) ->
+                        EnemyCooldowns.drag(ctx, x, y));
+                ScreenEvents.remove(screen).register(s -> {
+                    EnemyCooldowns.release();
+                    save();
+                });
+            }
         });
 
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
@@ -189,11 +208,13 @@ public class FtHelper implements ClientModInitializer {
         timers = flag(p, "timers");
         pops = flag(p, "pops");
         totems = flag(p, "totems");
+        swapPanel = flag(p, "swapPanel");
         autoSwap = flag(p, "autoSwap");
         auction = flag(p, "auctionOn");
         AutoSwap.sphereMode = Boolean.parseBoolean(p.getProperty("swapSphere", "false"));
         AutoSwap.first = p.getProperty("swapFirst", "");
         AutoSwap.second = p.getProperty("swapSecond", "");
+        AutoSwap.pause = MathHelper.clamp(EnemyCooldowns.number(p, "swapPause", 2), 1, 6);
         Theme.hue = MathHelper.clamp(EnemyCooldowns.number(p, "themeHue", 195), 0, 359);
         Theme.saturation = MathHelper.clamp(EnemyCooldowns.number(p, "themeSaturation", 45), 0, 100);
         Theme.opacity = MathHelper.clamp(EnemyCooldowns.number(p, "themeOpacity", 60), 20, 100);
@@ -206,11 +227,13 @@ public class FtHelper implements ClientModInitializer {
         p.setProperty("timers", String.valueOf(timers));
         p.setProperty("pops", String.valueOf(pops));
         p.setProperty("totems", String.valueOf(totems));
+        p.setProperty("swapPanel", String.valueOf(swapPanel));
         p.setProperty("autoSwap", String.valueOf(autoSwap));
         p.setProperty("auctionOn", String.valueOf(auction));
         p.setProperty("swapSphere", String.valueOf(AutoSwap.sphereMode));
         p.setProperty("swapFirst", AutoSwap.first);
         p.setProperty("swapSecond", AutoSwap.second);
+        p.setProperty("swapPause", String.valueOf(AutoSwap.pause));
         p.setProperty("themeHue", String.valueOf(Theme.hue));
         p.setProperty("themeSaturation", String.valueOf(Theme.saturation));
         p.setProperty("themeOpacity", String.valueOf(Theme.opacity));
@@ -231,13 +254,69 @@ public class FtHelper implements ClientModInitializer {
         static boolean sphereMode;  // false: тотем - тотем, true: сфера - тотем
         static String first = "";   // пустое имя значит "любой"
         static String second = "";
+        static int pause = 2;       // на сколько тиков остановиться на бегу
+        private static int waiting; // сколько тиков остановки осталось
+        private static Field selectedField;
 
         static void switchMode() {
             sphereMode = !sphereMode;
             first = ""; // тип первого предмета поменялся
         }
 
-        static void run(MinecraftClient mc) {
+        static void refresh(MinecraftClient mc) {
+            swapNext = ItemStack.EMPTY;
+            swapReady = false;
+            if (mc.player == null || !autoSwap) return;
+            int slot = target(mc.player.getInventory(), mc.player.getOffHandStack());
+            if (slot < 0) return;
+            swapNext = mc.player.getInventory().getStack(slot);
+            swapReady = true;
+        }
+
+        private static KeyBinding[] moveKeys(MinecraftClient mc) {
+            return new KeyBinding[]{mc.options.forwardKey, mc.options.backKey,
+                    mc.options.leftKey, mc.options.rightKey, mc.options.jumpKey};
+        }
+
+        // Начало тика: пока идёт остановка, держим кнопки движения отпущенными
+        static void holdStill(MinecraftClient mc) {
+            if (waiting == 0) return;
+            for (KeyBinding key : moveKeys(mc)) key.setPressed(false);
+        }
+
+        // Конец тика: остановка закончилась, меняем предмет и бежим дальше
+        static void tick(MinecraftClient mc) {
+            if (waiting == 0 || --waiting > 0) return;
+            swap(mc);
+            if (mc.currentScreen == null) {
+                for (KeyBinding key : moveKeys(mc)) key.setPressed(isHeld(mc, key));
+            }
+        }
+
+        // Зажата ли кнопка на самом деле
+        private static boolean isHeld(MinecraftClient mc, KeyBinding binding) {
+            InputUtil.Key key = KeyBindingHelper.getBoundKeyOf(binding);
+            if (key.getCode() < 0) return false;
+            long window = mc.getWindow().getHandle();
+            if (key.getCategory() == InputUtil.Type.MOUSE) {
+                return GLFW.glfwGetMouseButton(window, key.getCode()) == GLFW.GLFW_PRESS;
+            }
+            return key.getCategory() == InputUtil.Type.KEYSYM
+                    && InputUtil.isKeyPressed(window, key.getCode());
+        }
+
+        static void press(MinecraftClient mc) {
+            if (mc.player == null || waiting > 0) return;
+            int slot = target(mc.player.getInventory(), mc.player.getOffHandStack());
+            boolean moving = mc.player.isSprinting();
+            for (KeyBinding key : moveKeys(mc)) moving |= key.isPressed();
+
+            // Из глубины инвентаря на бегу меняем после короткой остановки
+            if (slot >= 9 && moving) waiting = pause;
+            else swap(mc);
+        }
+
+        private static void swap(MinecraftClient mc) {
             ClientPlayerEntity player = mc.player;
             if (player == null || mc.interactionManager == null || player.isSpectator()) return;
             if (player.currentScreenHandler != player.playerScreenHandler) return;
@@ -248,36 +327,50 @@ public class FtHelper implements ClientModInitializer {
                 message(mc, "Автосвап: нет подходящего предмета", Formatting.RED);
                 return;
             }
-
             String name = name(inventory.getStack(slot));
-            int selected = selected(inventory, player.getMainHandStack());
-            if (slot < 9 && selected >= 0) {
-                // Хотбар: выбрать слот, нажать F, вернуться обратно
-                if (slot != selected) {
-                    player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(slot));
-                }
-                player.networkHandler.sendPacket(new PlayerActionC2SPacket(
-                        PlayerActionC2SPacket.Action.SWAP_ITEM_WITH_OFFHAND,
-                        BlockPos.ORIGIN, Direction.DOWN));
-                if (slot != selected) {
-                    player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(selected));
-                }
+
+            int selected = slot < 9 ? selected(inventory, player.getMainHandStack()) : -1;
+            if (selected >= 0) {
+                handSwap(player, slot, selected);
             } else {
                 // В окне инвентаря хотбар занимает слоты 36-44
-                int screenSlot = slot < 9 ? slot + 36 : slot;
-                mc.interactionManager.clickSlot(player.playerScreenHandler.syncId, screenSlot,
-                        OFFHAND_BUTTON, SlotActionType.SWAP, player);
+                mc.interactionManager.clickSlot(player.playerScreenHandler.syncId,
+                        slot < 9 ? slot + 36 : slot, OFFHAND_BUTTON, SlotActionType.SWAP, player);
             }
             message(mc, "Свап: " + name, Formatting.AQUA);
         }
 
-        // Номер выбранного слота, -1 если рука пустая
-        private static int selected(PlayerInventory inventory, ItemStack hand) {
-            if (hand.isEmpty()) return -1;
-            for (int i = 0; i < 9; i++) {
-                if (inventory.getStack(i) == hand) return i;
+        // Предмет уже в хотбаре: выбрать слот, нажать F, вернуться обратно
+        private static void handSwap(ClientPlayerEntity player, int slot, int selected) {
+            if (slot != selected) {
+                player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(slot));
             }
-            return -1;
+            player.networkHandler.sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.SWAP_ITEM_WITH_OFFHAND,
+                    BlockPos.ORIGIN, Direction.DOWN));
+            if (slot != selected) {
+                player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(selected));
+            }
+        }
+
+        // Номер выбранного слота. Поле закрыто в новых версиях, поэтому читаем его так
+        private static int selected(PlayerInventory inventory, ItemStack hand) {
+            try {
+                if (selectedField == null) {
+                    String name = FabricLoader.getInstance().getMappingResolver().mapFieldName(
+                            "intermediary", "net.minecraft.class_1661", "field_7545", "I");
+                    Field field = PlayerInventory.class.getDeclaredField(name);
+                    field.setAccessible(true);
+                    selectedField = field;
+                }
+                return selectedField.getInt(inventory);
+            } catch (ReflectiveOperationException e) {
+                if (hand.isEmpty()) return -1;
+                for (int i = 0; i < 9; i++) {
+                    if (inventory.getStack(i) == hand) return i;
+                }
+                return -1;
+            }
         }
 
         private static int target(PlayerInventory inventory, ItemStack hand) {
@@ -295,7 +388,7 @@ public class FtHelper implements ClientModInitializer {
             return slot >= 0 || handSecond ? slot : find(inventory, AutoSwap::isSecond);
         }
 
-        // Сначала хотбар. Среди голов сначала та, где в названии есть "сфера"
+        // Среди голов сначала берём ту, где в названии есть "сфера"
         private static int find(PlayerInventory inventory, Predicate<ItemStack> filter) {
             int fallback = -1;
             for (int i = 0; i < 36; i++) {
@@ -502,9 +595,10 @@ public class FtHelper implements ClientModInitializer {
             toggle(0, "Кулдауны цели", hudKey, () -> timers, v -> timers = v);
             toggle(1, "Снятые тотемы цели", null, () -> pops, v -> pops = v);
             toggle(2, "Мои тотемы", null, () -> totems, v -> totems = v);
-            slider(3, "Размер всех", "%", 50, 200, false,
+            toggle(3, "Следующий свап", null, () -> swapPanel, v -> swapPanel = v);
+            slider(4, "Размер всех", "%", 50, 200, false,
                     EnemyCooldowns::getScale, EnemyCooldowns::setScale);
-            button(4, () -> "Сбросить место и размер", EnemyCooldowns::resetLayout);
+            button(5, () -> "Сбросить место и размер", EnemyCooldowns::resetLayout);
         }
 
         private void swap() {
@@ -519,6 +613,8 @@ public class FtHelper implements ClientModInitializer {
             button(4, () -> (AutoSwap.sphereMode ? "Тотем: " : "Тотем 2: ")
                             + (AutoSwap.second.isEmpty() ? "любой" : AutoSwap.second),
                     () -> AutoSwap.second = AutoSwap.next(AutoSwap.second, AutoSwap::isTotem));
+            slider(5, "Остановка на бегу", " тик.", 1, 6, false,
+                    () -> AutoSwap.pause, v -> AutoSwap.pause = v);
         }
 
         private void auction() {
@@ -612,14 +708,8 @@ public class FtHelper implements ClientModInitializer {
             Theme.text(ctx, textRenderer, TABS[tab], contentX + 2, top + 13, Theme.main());
 
             switch (tab) {
-                case 0 -> {
-                    hint(ctx, 150, "Открой чат: тащи панель мышкой,", Theme.muted());
-                    hint(ctx, 162, "колёсиком меняй её размер", Theme.muted());
-                }
-                case 1 -> {
-                    hint(ctx, 150, "Клик по предмету: следующий", Theme.muted());
-                    hint(ctx, 162, "На бегу держи оба в хотбаре", Theme.muted());
-                }
+                case 0 -> hint(ctx, 174, "В чате: тащи мышкой, колесо - размер", Theme.muted());
+                case 1 -> hint(ctx, 174, "Не свапает на бегу? Добавь тики", Theme.muted());
                 case 2 -> {
                     hint(ctx, 82, "Последнее окно: предметов " + AuctionHighlighter.lastItems
                             + ", с ценой " + AuctionHighlighter.lastPrices, Theme.muted());
@@ -630,7 +720,7 @@ public class FtHelper implements ClientModInitializer {
                                 AuctionHighlighter.COLORS[i] | 0xFF000000);
                         Theme.text(ctx, textRenderer, names[i], contentX + 18, y + 1, Theme.main());
                     }
-                    hint(ctx, 162, "На FunTime могут забанить", 0xFFFF6B6B);
+                    hint(ctx, 174, "На FunTime могут забанить", 0xFFFF6B6B);
                 }
                 default -> {
                 }
