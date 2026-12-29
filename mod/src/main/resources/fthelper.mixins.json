@@ -3,7 +3,6 @@
   "package": "fthelper.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
-    "GameRendererMixin",
     "HandledScreenAccessor",
     "HandledScreenMixin",
     "InGameHudMixin",

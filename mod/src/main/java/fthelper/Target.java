@@ -96,6 +96,11 @@ public final class Target {
         seen = System.currentTimeMillis();
     }
 
+    /** Цель ушла далеко, и её кулдауны могли поменяться без нас. */
+    static boolean lost() {
+        return id != null && System.currentTimeMillis() - seen > 1_500;
+    }
+
     static int pops() {
         Pops pops = id == null ? null : POPS.get(id);
         return pops == null ? 0 : pops.count();

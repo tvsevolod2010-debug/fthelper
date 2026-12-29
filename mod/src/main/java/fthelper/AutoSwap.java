@@ -88,8 +88,8 @@ final class AutoSwap {
         int slot = target(inventory, player.getOffHandStack());
         if (slot < 0) {
             boolean picked = !Config.SWAP_FIRST.value.isEmpty() || !Config.SWAP_SECOND.value.isEmpty();
-            Toasts.show(ItemStack.EMPTY, picked ? "Выбранного в меню предмета нет в инвентаре"
-                    : "Нечего свапать", Theme.RED);
+            Toasts.show("swap", ItemStack.EMPTY, "Нечего свапать",
+                    picked ? "выбранного в меню нет в инвентаре" : "нет второго предмета", Theme.RED);
             return;
         }
 

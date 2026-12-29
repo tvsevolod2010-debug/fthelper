@@ -44,6 +44,7 @@ public final class Auction {
 
     private static final int MAX_WIDTH = 146;
     private static final int MIN_WIDTH = 104;
+    private static final int MAX_ROWS = 5;
     private static final int LOT_SLOTS = 45;     // в окне на 54 слота нижний ряд обычно занят кнопками
     private static final int WORN = 50;          // прочность в процентах
     private static final long COMMAND_MS = 4_000; // сколько ждём окно после /ah
@@ -58,7 +59,7 @@ public final class Auction {
         }
     }
 
-    private record Row(int slot, ItemStack stack, int place, String price, Integer discount) {}
+    private record Row(int slot, ItemStack stack, String name, int place, String price, Integer discount) {}
     private record Button(int x, int y, int w, int h, Runnable action) {
         boolean contains(double mouseX, double mouseY) {
             return mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
@@ -79,6 +80,7 @@ public final class Auction {
     private static long commandTime;
     private static long lastMarketTime;
     private static long openTime;
+    private static long rankedTime; // когда на странице появились новые лучшие лоты
     private static List<ItemStack> scanned = List.of();
     private static String scannedSettings = "";
 
@@ -95,6 +97,7 @@ public final class Auction {
     private static int panelH;
     private static int recentH; // высота панели "Недавно искал" вместе с отступом
     private static int hovered = -1;
+    private static final Theme.Smooth MODE = new Theme.Smooth(0);
 
     // ---------- Что открыто ----------
 
@@ -115,7 +118,9 @@ public final class Auction {
 
     static void onCommand(String command) {
         String root = command.strip().split(" ", 2)[0].toLowerCase(Locale.ROOT);
-        String found = switch (root) {
+        String[] words = command.strip().split("\\s+", 3);
+        // После /ah sell аукцион не открывается, и следующий сундук за него принимать нельзя
+        String found = words.length > 1 && words[1].equalsIgnoreCase("sell") ? null : switch (root) {
             case "ah", "auc", "auction", "аукцион" -> "ah";
             case "dm", "dah" -> "dm";
             default -> null;
@@ -124,7 +129,6 @@ public final class Auction {
         lastMarketTime = 0;
         if (found == null) return;
         market = found;
-        String[] words = command.strip().split("\\s+", 3);
         if (found.equals("ah") && words.length == 3 && words[1].equalsIgnoreCase("search")) remember(words[2]);
     }
 
@@ -234,6 +238,7 @@ public final class Auction {
         Ranking.Mode mode = Config.auctionMode();
         Ranking.Result result = Ranking.rank(found, key -> MEMORY.usual(market + "|" + key), mode,
                 Config.AH_SKIP_WORN.on, PriceParser.budget(Config.AH_BUDGET.value));
+        if (!result.places().equals(places)) rankedTime = now;
         places = result.places();
         discounts = result.discounts();
         lots = infos;
@@ -244,12 +249,16 @@ public final class Auction {
             if (place == null) continue;
             boolean whole = mode == Ranking.Mode.TOTAL || lot.count() == 1;
             String price = PriceParser.compact(whole ? lot.total() : lot.unit()) + (whole ? "" : "/шт");
-            list.add(new Row(lot.slot(), bySlot.get(lot.slot()), place, price, discounts.get(lot.slot())));
+            ItemStack stack = bySlot.get(lot.slot());
+            // Значки вроде [★] в начале съедают место у названия
+            String name = stack.getName().getString().replaceAll("§.", "")
+                    .replaceFirst("^[^\\p{L}\\p{N}]+", "").strip();
+            list.add(new Row(lot.slot(), stack, name, place, price, discounts.get(lot.slot())));
         }
         list.sort((a, b) -> Integer.compare(a.place(), b.place()));
-        rows = list.size() > 6 ? list.subList(0, 6) : list;
+        rows = list.size() > MAX_ROWS ? list.subList(0, MAX_ROWS) : list;
 
-        announce(found, now);
+        announce(found);
         // Чужие окна с двумя ценами показываем, но в память кладём только настоящий аукцион.
         // Битые вещи дешевле обычных и испортили бы среднюю цену
         if (marketScreen) {
@@ -272,19 +281,22 @@ public final class Auction {
         return true;
     }
 
-    // Звук и сообщение, если лот намного дешевле обычной цены, которую мод уже знает
-    private static void announce(List<Ranking.Lot> found, long now) {
+    // Звук, если лот намного дешевле обычной цены, которую мод уже знает
+    private static void announce(List<Ranking.Lot> found) {
         if (!Config.AH_SOUND.on || !marketScreen) return;
+        boolean fresh = false;
+        if (ANNOUNCED.size() > 2_000) ANNOUNCED.clear();
         for (Ranking.Lot lot : found) {
             Integer discount = discounts.get(lot.slot());
             if (discount == null || discount < Config.AH_ALERT.value || !places.containsKey(lot.slot())) continue;
             if (MEMORY.usual(market + "|" + lot.key()) <= 0) continue;
             Info info = lots.get(lot.slot());
-            if (!ANNOUNCED.add(lot.key() + "|" + lot.total() + "|" + info.price().seller())) continue;
-            if (ANNOUNCED.size() > 2_000) ANNOUNCED.clear();
+            fresh |= ANNOUNCED.add(lot.key() + "|" + lot.total() + "|" + info.price().seller());
+        }
+        // Одного звука на страницу хватит
+        if (fresh) {
             MinecraftClient.getInstance().getSoundManager().play(
                     PositionedSoundInstance.master(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.5f));
-            return; // одного звука на страницу хватит
         }
     }
 
@@ -354,12 +366,23 @@ public final class Auction {
         if (!drawable(slot)) return;
         Integer place = places.get(slot.id);
         if (place == null) return;
-        float light = place == 0
-                ? (float) (0.55 + 0.25 * Math.sin(System.currentTimeMillis() / 220.0)) : 0.4f;
         int color = COLORS[place];
+        float pop = appear(place);
+        if (pop <= 0) return;
+        // Первое место мягко светится вокруг клетки
+        if (place == 0) {
+            float glow = (float) (0.32 + 0.18 * Math.sin(System.currentTimeMillis() / 260.0)) * pop;
+            Theme.round(ctx, slot.x - 3, slot.y - 3, 22, 22, 6, Theme.alpha(color, glow * 0.5f));
+            Theme.round(ctx, slot.x - 2, slot.y - 2, 20, 20, 5, Theme.alpha(color, glow));
+        }
         Theme.round(ctx, slot.x - 1, slot.y - 1, 18, 18, 3,
-                Theme.alpha(color, light), Theme.alpha(color, light * 0.45f));
-        Theme.ring(ctx, slot.x - 1, slot.y - 1, 18, 18, 3, color, color);
+                Theme.alpha(Theme.dark(color, 0.45f), pop), Theme.alpha(Theme.dark(color, 0.75f), pop));
+        Theme.ring(ctx, slot.x - 1, slot.y - 1, 18, 18, 3, 1f, Theme.alpha(color, pop), Theme.alpha(color, pop));
+    }
+
+    // Лучшие лоты загораются по очереди, когда открылась страница
+    private static float appear(int place) {
+        return Math.min(1, (System.currentTimeMillis() - rankedTime - place * 70) / 160f);
     }
 
     public static void overItem(DrawContext ctx, Slot slot) {
@@ -380,11 +403,17 @@ public final class Auction {
             double value = info.total();
             if (Config.auctionMode() != Ranking.Mode.TOTAL) value /= Math.max(1, slot.getStack().getCount());
             String text = PriceParser.compact(value);
-            matrices.translate((float) slot.x - 0.5f, (float) slot.y - 0.5f, 0f);
-            matrices.scale(0.5f, 0.5f, 1f);
-            int w = Theme.width(text) + 3;
-            ctx.fill(0, 0, w, 10, 0xB0000000);
-            ctx.drawText(Theme.font(), text, 2, 1, best ? COLORS[places.get(slot.id)] : 0xFFFFFFFF, false);
+            Integer discount = discounts.get(slot.id);
+            // У лучших ценник цветной, у остальных тёмный с подсказкой цветом букв
+            int back = best ? COLORS[places.get(slot.id)] : 0xC8141820;
+            int color = best ? 0xFF10151C : discount == null ? 0xFFFFFFFF
+                    : discount > 0 ? 0xFFA6F2BF : 0xFFFFA8A8;
+            matrices.translate(slot.x - 0.5f, slot.y - 0.5f, 0f);
+            // Длинная цена сжимается, чтобы не залезть на соседнюю клетку
+            float size = Math.min(0.5f, 17f / (Theme.width(text) + 5));
+            matrices.scale(size, size, 1f);
+            Theme.round(ctx, 0, 0, Theme.width(text) + 5, 11, 3, back, back, 1); // тут всё вдвое мельче
+            ctx.drawText(Theme.font(), text, 3, 2, color, false);
         }
         matrices.pop();
     }
@@ -410,8 +439,9 @@ public final class Auction {
         panelY = Math.max(4, top);
         boolean failed = marketScreen && !scanned.isEmpty() && items > 0 && lots.isEmpty();
         long budget = PriceParser.budget(Config.AH_BUDGET.value);
-        int body = failed ? 56 : rows.isEmpty() ? 16 : rows.size() * 21;
-        panelH = 48 + body + (budget > 0 ? 12 : 0) + 24;
+        int body = failed ? 50 : rows.isEmpty() ? 27 : rows.size() * 27;
+        // Без цен кнопки внизу ничего не делают, поэтому их нет
+        panelH = failed ? 43 + body : 43 + body + (budget > 0 ? 12 : 0) + 25;
 
         MatrixStack matrices = ctx.getMatrices();
         matrices.push();
@@ -419,49 +449,75 @@ public final class Auction {
         int x = panelX;
         int y = panelY;
         Theme.glass(ctx, x, y, w, panelH);
-        Theme.text(ctx, market.equals("dm") ? "Донат-рынок" : "Аукцион", x + 8, y + 7, Theme.accentText());
-        Theme.textRight(ctx, lots.size() + " / " + items, x + w - 8, y + 7, Theme.muted());
+        Theme.logo(ctx, x + 6, y + 5);
+        Theme.text(ctx, market.equals("dm") ? "Донат" : "Аукцион", x + 27, y + 7, Theme.main());
+        String found = lots.size() + "/" + items;
+        Theme.small(ctx, found, x + w - 8 - Theme.smallWidth(found), y + 8.5f, Theme.muted());
 
-        button(ctx, x + 6, y + 20, w - 12, 18, Theme.cut("⇄ " + Config.auctionMode().title, w - 20), false,
-                mouseX, mouseY, () -> Config.AH_MODE.set(Config.auctionMode().next().ordinal()));
+        // Что считать лучшим: три варианта рядом
+        Ranking.Mode[] modes = Ranking.Mode.values();
+        int part = (w - 12) / modes.length;
+        Theme.box(ctx, x + 6, y + 21, part * modes.length, 16, Theme.field(false));
+        float chosen = MODE.to(Config.AH_MODE.value, 20);
+        Theme.box(ctx, x + 6 + Math.round(chosen * part), y + 21, part, 16, Theme.alpha(Theme.accent(), 0.42f));
+        for (Ranking.Mode mode : modes) {
+            Button button = new Button(x + 6 + mode.ordinal() * part, y + 21, part, 16,
+                    () -> Config.AH_MODE.set(mode.ordinal()));
+            String title = Theme.smallCut(mode.title, part - 4);
+            Theme.small(ctx, title, button.x() + (part - Theme.smallWidth(title)) / 2f, y + 26,
+                    mode == Config.auctionMode() || button.contains(mouseX, mouseY) ? Theme.main() : Theme.muted());
+            BUTTONS.add(button);
+        }
 
         int rowY = y + 43;
         int over = -1;
         if (failed) {
-            Theme.text(ctx, "Цены не узнал", x + 8, rowY + 2, Theme.strong(Theme.RED));
-            Theme.text(ctx, Theme.cut("Скинь отчёт Claude:", w - 16), x + 8, rowY + 14, Theme.main());
-            button(ctx, x + 6, rowY + 28, w - 12, 18, "Скопировать", true, mouseX, mouseY, Auction::copyReport);
+            Theme.box(ctx, x + 5, rowY, w - 10, 25, Theme.alpha(Theme.RED, 0.2f));
+            Theme.round(ctx, x + 5, rowY + 5, 2, 15, 1, Theme.RED);
+            Theme.text(ctx, "Цены не узнал", x + 12, rowY + 4, Theme.main());
+            Theme.small(ctx, Theme.smallCut("отправь отчёт в чат с Claude", w - 22), x + 12, rowY + 15, Theme.muted());
+            button(ctx, x + 6, rowY + 28, w - 12, 16, "Скопировать отчёт", true, mouseX, mouseY, Auction::copyReport);
         } else if (rows.isEmpty()) {
-            Theme.text(ctx, items == 0 ? "Пусто" : "Сравнивать не с чем", x + 8, rowY + 3, Theme.muted());
+            Theme.box(ctx, x + 5, rowY, w - 10, 25, Theme.field(false));
+            Theme.text(ctx, items == 0 ? "Лотов нет" : "Лучших нет", x + 12, rowY + 4, Theme.main());
+            String why = items == 0 ? "страница пустая" : budget > 0 ? "в бюджет ничего не влезло"
+                    : "сравнивать не с чем";
+            Theme.small(ctx, Theme.smallCut(why, w - 22), x + 12, rowY + 15, Theme.muted());
         }
         for (Row row : rows) {
-            boolean hover = mouseX >= x + 4 && mouseX < x + w - 4 && mouseY >= rowY && mouseY < rowY + 20;
+            boolean hover = mouseX >= x + 4 && mouseX < x + w - 4 && mouseY >= rowY && mouseY < rowY + 25;
             if (hover) over = row.slot();
             int color = COLORS[row.place()];
-            Theme.box(ctx, x + 5, rowY, w - 10, 20, hover ? Theme.field(true) : Theme.field(false));
-            Theme.round(ctx, x + 5, rowY + 4, 2, 12, 1, color);
-            ctx.drawItem(row.stack(), x + 11, rowY + 2);
-            Theme.text(ctx, row.price(), x + 31, rowY + 6, Theme.main());
+            Theme.box(ctx, x + 5, rowY, w - 10, 25, Theme.field(hover));
+            Theme.round(ctx, x + 5, rowY, w - 10, 25, Math.min(4, Config.RADIUS.value),
+                    Theme.alpha(color, hover ? 0.26f : 0.15f), Theme.alpha(color, 0.03f));
+            Theme.round(ctx, x + 5, rowY + 5, 2, 15, 1, color);
+            ctx.drawItem(row.stack(), x + 10, rowY + 4);
+            int right = x + w - 9;
             if (row.discount() != null) {
-                String text = row.discount() > 0 ? "-" + row.discount() + "%" : "+" + -row.discount() + "%";
-                Theme.textRight(ctx, text, x + w - 10, rowY + 6,
-                        Theme.strong(row.discount() > 0 ? Theme.GREEN : Theme.RED));
+                boolean cheap = row.discount() > 0;
+                right -= Theme.chipRight(ctx, (cheap ? "-" : "+") + Math.abs(row.discount()) + "%", right,
+                        rowY + 7, cheap ? Theme.GREEN : Theme.RED);
             } else {
-                Theme.textRight(ctx, PLACES[row.place()], x + w - 10, rowY + 6, Theme.strong(color));
+                right -= Theme.chipRight(ctx, PLACES[row.place()], right, rowY + 7, color);
             }
-            rowY += 21;
+            Theme.text(ctx, Theme.cut(row.price(), right - x - 32), x + 30, rowY + 4, Theme.main());
+            Theme.small(ctx, Theme.smallCut(row.name(), right - x - 32), x + 30, rowY + 15, Theme.muted());
+            rowY += 27;
         }
         hovered = over;
 
-        int bottom = y + panelH - 22;
-        if (budget > 0) {
-            Theme.text(ctx, "Бюджет: " + PriceParser.compact(budget), x + 8, bottom - 11, Theme.muted());
+        if (!failed) {
+            int bottom = y + panelH - 22;
+            if (budget > 0) {
+                Theme.text(ctx, "Бюджет: " + PriceParser.compact(budget), x + 8, bottom - 11, Theme.muted());
+            }
+            int half = (w - 15) / 2;
+            button(ctx, x + 6, bottom, half, 16, "Ценники", Config.AH_TAGS.on, mouseX, mouseY,
+                    () -> Config.AH_TAGS.on = !Config.AH_TAGS.on);
+            button(ctx, x + w - 6 - half, bottom, half, 16, "Фокус", Config.AH_DIM.on, mouseX, mouseY,
+                    () -> Config.AH_DIM.on = !Config.AH_DIM.on);
         }
-        int half = (w - 15) / 2;
-        button(ctx, x + 6, bottom, half, 16, "Ценники", Config.AH_TAGS.on, mouseX, mouseY,
-                () -> Config.AH_TAGS.on = !Config.AH_TAGS.on);
-        button(ctx, x + w - 6 - half, bottom, half, 16, "Фокус", Config.AH_DIM.on, mouseX, mouseY,
-                () -> Config.AH_DIM.on = !Config.AH_DIM.on);
         recentPanel(ctx, mouseX, mouseY);
         matrices.pop();
     }
@@ -475,14 +531,34 @@ public final class Auction {
         int h = 23 + count * 16;
         recentH = h + 5;
         Theme.glass(ctx, panelX, y, panelW, h);
-        Theme.text(ctx, "Недавно искал", panelX + 8, y + 7, Theme.muted());
+        Theme.small(ctx, "Недавно искал", panelX + 8, y + 8, Theme.muted());
         for (int i = 0; i < count; i++) {
             String query = list.get(i);
-            button(ctx, panelX + 6, y + 19 + i * 16, panelW - 12, 14, query, false, mouseX, mouseY, () -> {
+            int rowY = y + 19 + i * 16;
+            int rowX = panelX + 6;
+            int rowW = panelW - 12;
+            Button search = new Button(rowX, rowY, rowW - 14, 14, () -> {
                 MinecraftClient mc = MinecraftClient.getInstance();
                 if (mc.player != null) mc.player.networkHandler.sendChatCommand("ah search " + query);
             });
+            Button forget = new Button(rowX + rowW - 14, rowY, 14, 14, () -> forget(query));
+            boolean over = search.contains(mouseX, mouseY);
+            boolean cross = forget.contains(mouseX, mouseY);
+            Theme.box(ctx, rowX, rowY, rowW, 14, Theme.field(over));
+            Theme.text(ctx, Theme.cut(query, rowW - 24), rowX + 6, rowY + 3, over ? Theme.accentText() : Theme.main());
+            // Крестик виден, только когда мышка на строке
+            if (over || cross) {
+                Theme.textCenter(ctx, "×", rowX + rowW - 7, rowY + 3, cross ? Theme.strong(Theme.RED) : Theme.muted());
+            }
+            BUTTONS.add(search);
+            BUTTONS.add(forget);
         }
+    }
+
+    private static void forget(String query) {
+        List<String> list = new ArrayList<>(recent());
+        list.remove(query);
+        Config.AH_RECENT.value = String.join("\n", list);
     }
 
     private static void button(DrawContext ctx, int x, int y, int w, int h, String text, boolean on,
@@ -523,34 +599,37 @@ public final class Auction {
         double usual = MEMORY.usual(place + "|" + info.key());
         List<Text> extra = new ArrayList<>();
 
+        String each = count > 1 ? " за шт" : "";
         if (active && info.total() > 0) {
             double unit = (double) info.total() / count;
-            if (count > 1) extra.add(line("За штуку: " + PriceParser.full(unit), Formatting.WHITE));
+            if (count > 1) extra.add(line("За штуку ", PriceParser.full(unit), Formatting.WHITE));
             if (usual > 0) {
-                extra.add(line("Обычно: " + PriceParser.full(usual) + (count > 1 ? " за шт" : ""),
-                        Formatting.GRAY));
+                extra.add(line("Обычно ", PriceParser.full(usual) + each, Formatting.WHITE));
                 int percent = (int) Math.round((1 - unit / usual) * 100);
                 if (percent >= Ranking.MIN_DISCOUNT) {
-                    extra.add(line("Дешевле обычного на " + percent + "%", Formatting.GREEN));
+                    extra.add(line("▼ ", "дешевле на " + percent + "%", Formatting.GREEN));
                 } else if (percent <= -Ranking.MIN_DISCOUNT) {
-                    extra.add(line("Дороже обычного на " + -percent + "%", Formatting.RED));
+                    extra.add(line("▲ ", "дороже на " + -percent + "%", Formatting.RED));
+                } else {
+                    extra.add(line("● ", "обычная цена", Formatting.YELLOW));
                 }
             }
             if (info.durability() < WORN) {
-                extra.add(line("Потрёпан, прочность " + info.durability() + "%", Formatting.RED));
+                extra.add(line("Прочность ", info.durability() + "%", Formatting.RED));
             }
         } else if (usual > 0) {
-            extra.add(line("На аукционе: ~" + PriceParser.full(usual) + (count > 1 ? " за шт" : ""),
-                    Formatting.GRAY));
-            if (count > 1) extra.add(line("Весь стак: ~" + PriceParser.full(usual * count), Formatting.GRAY));
+            extra.add(line("На аукционе ~", PriceParser.full(usual) + each, Formatting.WHITE));
+            if (count > 1) extra.add(line("Весь стак ~", PriceParser.full(usual * count), Formatting.WHITE));
         }
         if (extra.isEmpty()) return;
         lines.add(Text.literal(""));
         lines.addAll(extra);
     }
 
-    private static Text line(String text, Formatting color) {
-        return Text.literal("◆ ").formatted(Formatting.AQUA).append(Text.literal(text).formatted(color));
+    // Подпись серая, значение яркое
+    private static Text line(String label, String value, Formatting color) {
+        return Text.literal(label).formatted(value.isEmpty() ? color : Formatting.GRAY)
+                .append(Text.literal(value).formatted(color));
     }
 
     // ---------- Поиск и продажа ----------
@@ -566,7 +645,7 @@ public final class Auction {
         String name = stack.isEmpty() ? "" : stack.getName().getString().replaceAll("§.", "")
                 .replaceAll("[^\\p{L}\\p{N} -]", " ").replaceAll("\\s+", " ").strip();
         if (name.isEmpty()) {
-            Toasts.show(ItemStack.EMPTY, "Возьми предмет в руку", Theme.YELLOW);
+            Toasts.show("hand", ItemStack.EMPTY, "Рука пустая", "возьми предмет", Theme.YELLOW);
             return;
         }
         mc.player.networkHandler.sendChatCommand("ah search " + name);
@@ -577,12 +656,12 @@ public final class Auction {
         if (mc.player == null) return;
         ItemStack stack = mc.player.getMainHandStack();
         if (stack.isEmpty()) {
-            Toasts.show(ItemStack.EMPTY, "Возьми предмет в руку", Theme.YELLOW);
+            Toasts.show("hand", ItemStack.EMPTY, "Рука пустая", "возьми предмет", Theme.YELLOW);
             return;
         }
         double unit = MEMORY.sellPrice("ah|" + info(stack).key(), System.currentTimeMillis());
         if (unit <= 0) {
-            Toasts.show(stack, "Цену не знаю: найди его на /ah", Theme.YELLOW);
+            Toasts.show("hand", stack, "Цену не знаю", "найди этот предмет на /ah", Theme.YELLOW);
             mc.setScreen(new ChatScreen("/ah sell "));
             return;
         }
@@ -594,7 +673,7 @@ public final class Auction {
     static void copyReport() {
         MinecraftClient mc = MinecraftClient.getInstance();
         if (current == null) {
-            Toasts.show(ItemStack.EMPTY, "Сначала открой аукцион", Theme.YELLOW);
+            Toasts.show("report", ItemStack.EMPTY, "Открой аукцион", "отчёт делается по нему", Theme.YELLOW);
             return;
         }
         StringBuilder out = new StringBuilder("FT Helper, отчёт об аукционе\n");
@@ -610,7 +689,7 @@ public final class Auction {
             if (++shown == 3) break;
         }
         mc.keyboard.setClipboard(out.toString());
-        Toasts.show(ItemStack.EMPTY, "Скопировано, вставь в чат с Claude", Theme.GREEN);
+        Toasts.show("report", ItemStack.EMPTY, "Скопировано", "вставь в чат с Claude", Theme.GREEN);
     }
 
     // Необычные символы показываем кодом, чтобы их было видно

@@ -6,26 +6,12 @@ import net.minecraft.client.option.SimpleOption;
 
 import java.lang.reflect.Field;
 
-/** Зум и яркость. */
-public final class Visuals {
+/** Полная яркость. */
+final class Visuals {
     private static final double BRIGHT = 15;
-
-    static boolean zoomHeld;
-    private static double zoom = 1;
-    private static long lastFrame;
 
     private static Field gammaField;
     private static boolean gammaFailed;
-
-    public static float fov(float fov) {
-        long now = System.nanoTime();
-        double seconds = Math.min(0.1, (now - lastFrame) / 1e9);
-        lastFrame = now;
-        double goal = zoomHeld && Config.ZOOM.on ? Config.ZOOM_POWER.value : 1;
-        zoom += (goal - zoom) * (1 - Math.exp(-seconds * 16));
-        if (Math.abs(zoom - goal) < 0.005) zoom = goal;
-        return zoom == 1 ? fov : (float) (fov / zoom);
-    }
 
     static void setBright(boolean on) {
         SimpleOption<Double> gamma = MinecraftClient.getInstance().options.getGamma();

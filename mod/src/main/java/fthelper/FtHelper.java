@@ -33,7 +33,6 @@ public class FtHelper implements ClientModInitializer {
     static KeyBinding menuKey;
     static KeyBinding hudKey;
     static KeyBinding swapKey;
-    static KeyBinding zoomKey;
     static KeyBinding brightKey;
     static KeyBinding searchKey;
     static KeyBinding sellKey;
@@ -50,7 +49,6 @@ public class FtHelper implements ClientModInitializer {
         menuKey = key("Меню настроек", GLFW.GLFW_KEY_RIGHT_SHIFT);
         hudKey = key("Таймеры противников", GLFW.GLFW_KEY_H);
         swapKey = key("Автосвап", GLFW.GLFW_KEY_V);
-        zoomKey = key("Зум", GLFW.GLFW_KEY_Z);
         brightKey = key("Полная яркость", GLFW.GLFW_KEY_UNKNOWN);
         searchKey = key("Найти предмет на аукционе", GLFW.GLFW_KEY_G);
         sellKey = key("Продать предмет из руки", GLFW.GLFW_KEY_K);
@@ -67,7 +65,7 @@ public class FtHelper implements ClientModInitializer {
             Hud.render(ctx);
             // Поверх открытых окон сообщения рисует onScreen
             Screen open = MinecraftClient.getInstance().currentScreen;
-            if (open == null || open instanceof ChatScreen) Toasts.render(ctx, counter.getLastFrameDuration());
+            if (open == null || open instanceof ChatScreen) Toasts.render(ctx);
         });
         ItemTooltipCallback.EVENT.register((stack, context, type, lines) -> Auction.tooltip(stack, lines));
 
@@ -120,7 +118,6 @@ public class FtHelper implements ClientModInitializer {
         if (swap && !swapHeld && Config.SWAP.on) AutoSwap.press(mc);
         swapHeld = swapKey.isPressed();
 
-        Visuals.zoomHeld = zoomKey.isPressed() && mc.currentScreen == null;
         Visuals.tick(mc);
         Hud.tick(mc);
         Target.tick(mc);
@@ -133,7 +130,7 @@ public class FtHelper implements ClientModInitializer {
 
     private static void onScreen(MinecraftClient mc, Screen screen) {
         if (!(screen instanceof ChatScreen)) {
-            ScreenEvents.afterRender(screen).register((s, ctx, x, y, delta) -> Toasts.render(ctx, delta));
+            ScreenEvents.afterRender(screen).register((s, ctx, x, y, delta) -> Toasts.render(ctx));
         }
         if (screen instanceof GenericContainerScreen) {
             ScreenMouseEvents.allowMouseClick(screen).register((s, x, y, button) ->
@@ -170,7 +167,7 @@ public class FtHelper implements ClientModInitializer {
     }
 
     private static void toggled(String name, boolean on) {
-        Toasts.show(ItemStack.EMPTY, name + (on ? ": вкл" : ": выкл"), on ? Theme.GREEN : Theme.RED);
+        Toasts.show(name, ItemStack.EMPTY, name, on ? "включено" : "выключено", on ? Theme.GREEN : Theme.YELLOW);
     }
 
     private static KeyBinding key(String name, int code) {

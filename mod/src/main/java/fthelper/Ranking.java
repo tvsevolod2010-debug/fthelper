@@ -15,16 +15,12 @@ final class Ranking {
     static final int MIN_DISCOUNT = 5; // меньшая разница не считается выгодой
 
     enum Mode {
-        DEALS("Выгодные"), UNIT("Дешёвые за шт."), TOTAL("Дешёвые за лот");
+        DEALS("Выгода"), UNIT("За шт"), TOTAL("За лот");
 
         final String title;
 
         Mode(String title) {
             this.title = title;
-        }
-
-        Mode next() {
-            return values()[(ordinal() + 1) % values().length];
         }
     }
 

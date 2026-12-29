@@ -23,7 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 
-/** Панели на экране. В чате их можно двигать мышкой и менять размер колёсиком. */
+/** Панели на экране. В чате и в меню их можно двигать мышкой и менять размер колёсиком. */
 public final class Hud {
     private static final int SNAP = 4;
     private static final int GAP = 6;
@@ -62,6 +62,9 @@ public final class Hud {
         int drawY;
         int w;
         int h;
+        // Появление и исчезновение
+        final Theme.Smooth show = new Theme.Smooth(0);
+        View last;
 
         Panel(String id, int x, int y, boolean right, boolean bottom) {
             this.id = id;
@@ -95,6 +98,13 @@ public final class Hud {
     private static Panel dragged;
     private static double grabX;
     private static double grabY;
+    private static boolean moved; // просто клик место панели не меняет
+
+    // Вспышка на панели цели, когда у неё сняли тотем
+    private static final long FLASH_MS = 700;
+    private static Object flashFor;
+    private static int flashPops;
+    private static long flashTime;
 
     private static int popDelay;
     private static final Map<EquipmentSlot, Integer> ARMOR_LEFT = new EnumMap<>(EquipmentSlot.class);
@@ -110,8 +120,8 @@ public final class Hud {
         if (mc.player == null) return;
         if (popDelay > 0 && --popDelay == 0) {
             int left = mc.player.getInventory().count(Items.TOTEM_OF_UNDYING);
-            Toasts.show(new ItemStack(Items.TOTEM_OF_UNDYING),
-                    left == 0 ? "Тотемов больше нет!" : "Тотем сработал, осталось: " + left,
+            Toasts.show("totem", new ItemStack(Items.TOTEM_OF_UNDYING), "Тотем сработал",
+                    left == 0 ? "больше нет!" : "осталось: " + left,
                     left == 0 ? Theme.RED : left == 1 ? Theme.YELLOW : Theme.GREEN);
         }
         for (EquipmentSlot slot : ARMOR) {
@@ -119,7 +129,7 @@ public final class Hud {
             int left = percent(stack);
             Integer before = ARMOR_LEFT.put(slot, left);
             if (left <= LOW_ARMOR && (before == null || before > LOW_ARMOR)) {
-                Toasts.show(stack, "Броня ломается: " + left + "%", Theme.RED);
+                Toasts.show("armor" + slot, stack, "Броня ломается", "осталось " + left + "%", Theme.RED);
             }
         }
         Map<Object, int[]> now = new HashMap<>();
@@ -131,7 +141,7 @@ public final class Hud {
             now.put(effect.getEffectType(), new int[]{left, longest});
             boolean crossed = before != null && before[0] > EFFECT_WARNING && left <= EFFECT_WARNING;
             if (crossed && longest >= LONG_EFFECT && effect.getEffectType().value().isBeneficial()) {
-                Toasts.show(ItemStack.EMPTY, name(effect) + " закончится через 10с", Theme.YELLOW);
+                Toasts.show("effect" + name(effect), ItemStack.EMPTY, name(effect), "закончится через 10 секунд", Theme.YELLOW);
             }
         }
         EFFECT_TIME.clear();
@@ -140,6 +150,10 @@ public final class Hud {
 
     static void clear() {
         popDelay = 0;
+        for (Panel panel : Panel.values()) {
+            panel.last = null;
+            panel.show.set(0);
+        }
         ARMOR_LEFT.clear();
         EFFECT_TIME.clear();
     }
@@ -209,6 +223,7 @@ public final class Hud {
 
     static boolean grab(double mouseX, double mouseY) {
         dragged = at(mouseX, mouseY);
+        moved = false;
         if (dragged == null) return false;
         grabX = mouseX - dragged.drawX;
         grabY = mouseY - dragged.drawY;
@@ -229,7 +244,10 @@ public final class Hud {
     static void edit(DrawContext ctx, int mouseX, int mouseY) {
         int wide = ctx.getScaledWindowWidth();
         int high = ctx.getScaledWindowHeight();
-        if (dragged != null) {
+        if (dragged != null && !moved) {
+            moved = Math.abs(mouseX - grabX - dragged.drawX) >= 2 || Math.abs(mouseY - grabY - dragged.drawY) >= 2;
+        }
+        if (dragged != null && moved) {
             Panel p = dragged;
             int left = snap((int) (mouseX - grabX), p.w, wide, true);
             int top = snap((int) (mouseY - grabY), p.h, high, false);
@@ -290,17 +308,21 @@ public final class Hud {
 
     static void render(DrawContext ctx) {
         MinecraftClient mc = MinecraftClient.getInstance();
-        boolean edit = mc.currentScreen instanceof ChatScreen;
+        boolean edit = mc.currentScreen instanceof ChatScreen || mc.currentScreen instanceof SettingsScreen;
         for (Panel panel : Panel.values()) {
             panel.w = 0;
             panel.h = 0;
             if (hidden(mc)) continue;
             View view = view(panel, mc, edit);
-            if (view != null) draw(ctx, panel, view);
+            if (view != null) panel.last = view;
+            float show = panel.show.to(view == null ? 0 : 1, 18);
+            if (panel.last == null || show < 0.03f) continue;
+            draw(ctx, panel, panel.last, show);
+            if (view == null) panel.w = 0; // исчезает, мышкой уже не взять
         }
     }
 
-    private static void draw(DrawContext ctx, Panel panel, View view) {
+    private static void draw(DrawContext ctx, Panel panel, View view, float show) {
         float scale = panel.scale / 100f;
         panel.w = Math.round(view.w() * scale);
         panel.h = Math.round(view.h() * scale);
@@ -309,13 +331,29 @@ public final class Hud {
         panel.drawX = clamp(panel.right ? wide - panel.w - panel.x : panel.x, wide - panel.w);
         panel.drawY = clamp(panel.bottom ? high - panel.h - panel.y : panel.y, high - panel.h);
 
+        if (panel != dragged || !moved) avoid(panel, high);
+
         MatrixStack matrices = ctx.getMatrices();
         matrices.push();
-        matrices.translate((float) panel.drawX, (float) panel.drawY, 0f);
-        matrices.scale(scale, scale, 1f);
+        // Панель вырастает из своего угла
+        matrices.translate(panel.drawX + (panel.right ? panel.w * (1 - show) : 0),
+                panel.drawY + (panel.bottom ? panel.h * (1 - show) : 0), 0f);
+        matrices.scale(scale * show, scale * show, 1f);
         Theme.glass(ctx, 0, 0, view.w(), view.h());
         view.painter().paint(ctx);
         matrices.pop();
+    }
+
+    // Налезает на соседнюю: временно отодвигаем, выбранное место не меняется
+    private static void avoid(Panel panel, int high) {
+        for (Panel other : Panel.values()) {
+            if (other == panel) return; // отодвигаемся только от тех, что уже нарисованы
+            if (other == dragged || other.w == 0
+                    || panel.drawX >= other.drawX + other.w || other.drawX >= panel.drawX + panel.w
+                    || panel.drawY >= other.drawY + other.h || other.drawY >= panel.drawY + panel.h) continue;
+            int y = panel.bottom ? other.drawY - panel.h - 4 : other.drawY + other.h + 4;
+            if (y >= 0 && y + panel.h <= high) panel.drawY = y;
+        }
     }
 
     private static View view(Panel panel, MinecraftClient mc, boolean edit) {
@@ -328,28 +366,43 @@ public final class Hud {
         };
     }
 
+    // Значение ярче, подпись к нему тише
+    private record Part(String value, String unit) {
+        int width() {
+            // Место под три цифры, иначе панель дёргается вместе с FPS
+            int value = unit.isEmpty() || unit.equals("xyz") ? Theme.width(this.value)
+                    : Math.max(Theme.width("000"), Theme.width(this.value));
+            return value + (unit.isEmpty() ? 0 : 2 + Theme.smallWidth(unit));
+        }
+    }
+
     private static View info(MinecraftClient mc) {
-        List<String> parts = new ArrayList<>();
-        parts.add(mc.getCurrentFps() + " fps");
+        List<Part> parts = new ArrayList<>();
+        parts.add(new Part(String.valueOf(mc.getCurrentFps()), "fps"));
         PlayerListEntry me = mc.getNetworkHandler() == null ? null
                 : mc.getNetworkHandler().getPlayerListEntry(mc.player.getUuid());
-        if (me != null && me.getLatency() > 0) parts.add(me.getLatency() + " мс");
+        int ping = me == null ? 0 : me.getLatency();
+        if (ping > 0) parts.add(new Part(String.valueOf(ping), "мс"));
         LocalTime time = LocalTime.now();
-        parts.add(String.format(Locale.ROOT, "%02d:%02d", time.getHour(), time.getMinute()));
+        parts.add(new Part(String.format(Locale.ROOT, "%02d:%02d", time.getHour(), time.getMinute()), ""));
         if (Config.COORDS.on) {
-            parts.add((int) Math.floor(mc.player.getX()) + " " + (int) Math.floor(mc.player.getY())
-                    + " " + (int) Math.floor(mc.player.getZ()));
+            parts.add(new Part((int) Math.floor(mc.player.getX()) + " " + (int) Math.floor(mc.player.getY())
+                    + " " + (int) Math.floor(mc.player.getZ()), "xyz"));
         }
         int w = 28;
-        for (String part : parts) w += Theme.width(part) + 11;
-        return new View(w - 3, 18, ctx -> {
-            Theme.round(ctx, 4, 4, 17, 10, 3, Theme.accent());
-            ctx.drawText(Theme.font(), "FT", 7, 5, 0xFF101722, false);
+        for (Part part : parts) w += part.width() + 11;
+        // И на бегу ширина меняется реже
+        if (Config.COORDS.on) w = (w + 11) / 12 * 12;
+        return new View(w - 3, 20, ctx -> {
+            Theme.logo(ctx, 5, 4);
             int x = 28;
             for (int i = 0; i < parts.size(); i++) {
-                if (i > 0) Theme.round(ctx, x - 7, 8, 2, 2, 1, Theme.track());
-                Theme.text(ctx, parts.get(i), x, 5, Theme.main());
-                x += Theme.width(parts.get(i)) + 11;
+                Part part = parts.get(i);
+                if (i > 0) Theme.round(ctx, x - 7, 9, 2, 2, 1, Theme.alpha(Theme.accentText(), 0.8f));
+                boolean lag = part.unit().equals("мс") && ping >= 150;
+                Theme.text(ctx, part.value(), x, 6, lag ? Theme.strong(Theme.YELLOW) : Theme.main());
+                Theme.small(ctx, part.unit(), x + Theme.width(part.value()) + 2, 7.5f, Theme.muted());
+                x += part.width() + 11;
             }
         });
     }
@@ -372,17 +425,24 @@ public final class Hud {
             }
         }
         if (icons.isEmpty()) return null;
-        int w = 4;
-        for (String count : counts) w += 19 + Theme.width(count) + 7;
-        return new View(w, 22, ctx -> {
+        int w = 5;
+        for (String count : counts) w += 19 + Theme.width(count) + 6;
+        int wide = w;
+        return new View(wide, 22, ctx -> {
             int x = 5;
             for (int i = 0; i < icons.size(); i++) {
                 boolean totem = i == 0 && Config.TOTEMS.on;
-                int color = !totem || totems > 1 ? Theme.main()
-                        : Theme.strong(totems == 0 ? Theme.RED : Theme.YELLOW);
+                int cell = 19 + Theme.width(counts.get(i));
+                int color = Theme.main();
+                if (totem && totems < 2) {
+                    int alarm = totems == 0 ? Theme.RED : Theme.YELLOW;
+                    float pulse = (float) (0.28 + 0.12 * Math.sin(System.currentTimeMillis() / 180.0));
+                    Theme.box(ctx, x - 2, 2, cell + 5, 18, Theme.alpha(alarm, pulse));
+                    color = Theme.strong(alarm);
+                }
                 ctx.drawItem(icons.get(i), x, 3);
                 Theme.text(ctx, counts.get(i), x + 19, 7, color);
-                x += 19 + Theme.width(counts.get(i)) + 7;
+                x += cell + 6;
             }
         });
     }
@@ -399,6 +459,11 @@ public final class Hud {
         }
         int pops = example ? 2 : Target.pops();
         boolean showPops = Config.POPS.on;
+        if (Target.id != flashFor && (Target.id == null || !Target.id.equals(flashFor))) flashTime = 0;
+        else if (pops > flashPops && !example) flashTime = System.currentTimeMillis();
+        flashFor = Target.id;
+        flashPops = pops;
+        boolean lost = !example && Target.lost();
         String title = example ? "Твоя цель" : Target.name;
         PlayerListEntry entry = example || mc.getNetworkHandler() == null ? null
                 : mc.getNetworkHandler().getPlayerListEntry(Target.id);
@@ -406,41 +471,52 @@ public final class Hud {
         List<Target.Cooldown> list = rows;
         List<String> names = new ArrayList<>();
         List<String> values = new ArrayList<>();
-        int w = 28 + Theme.width(title) + 8;
-        w = Math.max(w, 132);
+        int w = Math.max(132, 30 + Theme.width(title) + (showPops && pops > 0 ? 32 : 8));
         for (Target.Cooldown row : list) {
             String name = new ItemStack(row.item()).getName().getString();
             String value = row.left() < 0 ? row.passed() / 1000 + "с назад"
-                    : row.left() == 0 ? "готов!"
+                    : row.left() == 0 ? "готов"
                     : String.format(Locale.ROOT, "%.1fс", row.left() / 1000.0);
-            names.add(Theme.cut(name, 110));
+            names.add(Theme.cut(name, Math.max(110, w - 50 - Theme.width(value))));
             values.add(value);
-            w = Math.max(w, 26 + Theme.width(names.get(names.size() - 1)) + 10 + Theme.width(value) + 7);
+            w = Math.max(w, 26 + Theme.width(names.get(names.size() - 1)) + 10 + Theme.width(value) + 14);
         }
         int wide = w;
-        int high = 28 + (list.isEmpty() ? 0 : 3 + list.size() * 19);
+        int high = 29 + (list.isEmpty() ? 0 : 3 + list.size() * 19);
         return new View(wide, high, ctx -> {
-            if (entry != null) {
-                PlayerSkinDrawer.draw(ctx, entry.getSkinTextures(), 6, 6, 16);
-            } else {
-                Theme.round(ctx, 6, 6, 16, 16, 3, Theme.field(true));
-                Theme.textCenter(ctx, "?", 14, 10, Theme.muted());
+            float flash = 1 - (System.currentTimeMillis() - flashTime) / (float) FLASH_MS;
+            if (flash > 0) {
+                Theme.round(ctx, 0, 0, wide, high, Config.RADIUS.value, Theme.alpha(Theme.RED, flash * 0.5f));
+                Theme.ring(ctx, 0, 0, wide, high, Config.RADIUS.value,
+                        Theme.alpha(Theme.RED, flash), Theme.alpha(Theme.RED, flash));
             }
-            Theme.text(ctx, title, 27, showPops ? 5 : 10, Theme.accentText());
+            if (entry != null) {
+                PlayerSkinDrawer.draw(ctx, entry.getSkinTextures(), 6, 6, 17);
+            } else {
+                Theme.round(ctx, 6, 6, 17, 17, 3, Theme.field(true));
+                Theme.textCenter(ctx, "?", 15, 11, Theme.muted());
+            }
+            Theme.ring(ctx, 5, 5, 19, 19, 3, Theme.accent(), Theme.alpha(Theme.accent(), 0.4f));
+            Theme.text(ctx, title, 29, showPops ? 6 : 11, lost ? Theme.muted() : Theme.main());
             if (showPops) {
-                Theme.text(ctx, "снято тотемов: " + pops, 27, 15,
-                        pops > 0 ? Theme.main() : Theme.muted());
+                Theme.small(ctx, lost ? "ушёл из виду" : pops == 0 ? "тотемы целы" : "снято тотемов", 29, 16.5f, Theme.muted());
+                if (pops > 0) Theme.chipRight(ctx, "-" + pops, wide - 6, 8, Theme.RED);
             }
             if (list.isEmpty()) return;
-            ctx.fill(6, 27, wide - 6, 28, Theme.track());
+            ctx.fill(6, 28, wide - 6, 29, Theme.track());
             for (int i = 0; i < list.size(); i++) {
                 Target.Cooldown row = list.get(i);
-                int y = 30 + i * 19;
-                int color = row.left() < 0 ? Theme.muted()
-                        : row.left() == 0 ? Theme.strong(Theme.RED) : Theme.main();
+                int y = 31 + i * 19;
+                boolean ready = row.left() == 0;
                 ctx.drawItem(new ItemStack(row.item()), 6, y);
-                Theme.text(ctx, names.get(i), 26, y + 3, color);
-                Theme.textRight(ctx, values.get(i), wide - 7, y + 3, color);
+                Theme.text(ctx, names.get(i), 26, y + (row.left() > 0 ? 3 : 5),
+                        row.left() < 0 ? Theme.muted() : Theme.main());
+                if (ready) {
+                    Theme.chipRight(ctx, values.get(i), wide - 6, y + 3, Theme.RED);
+                    continue;
+                }
+                Theme.textRight(ctx, values.get(i), wide - 7, y + (row.left() > 0 ? 3 : 5),
+                        row.left() < 0 ? Theme.muted() : Theme.accentText());
                 if (row.left() > 0) {
                     float part = (float) row.left() / row.total();
                     Theme.bar(ctx, 26, y + 14, wide - 33, part, part < 0.2f ? Theme.RED : Theme.accent());
@@ -469,18 +545,24 @@ public final class Hud {
             w = Math.max(w, 24 + Theme.width(names.get(names.size() - 1)) + 10 + Theme.width(time) + 7);
         }
         int wide = w;
-        return new View(wide, 5 + list.size() * 16, ctx -> {
+        return new View(wide, 5 + list.size() * 19, ctx -> {
             for (int i = 0; i < list.size(); i++) {
                 StatusEffectInstance e = list.get(i);
-                int y = 3 + i * 16;
+                int y = 4 + i * 19;
+                boolean good = e.getEffectType().value().isBeneficial();
                 boolean ending = !e.isInfinite() && e.getDuration() <= EFFECT_WARNING;
                 boolean blink = ending && System.currentTimeMillis() / 400 % 2 == 0;
+                Theme.round(ctx, 4, y, 16, 16, 4, good ? Theme.field(false) : Theme.alpha(Theme.RED, 0.3f));
                 ctx.drawSpriteStretched(RenderLayer::getGuiTextured,
-                        mc.getStatusEffectSpriteManager().getSprite(e.getEffectType()), 5, y, 14, 14);
-                Theme.text(ctx, names.get(i), 23, y + 3, e.getEffectType().value().isBeneficial()
-                        ? Theme.main() : Theme.strong(Theme.RED));
-                Theme.textRight(ctx, times.get(i), wide - 7, y + 3,
+                        mc.getStatusEffectSpriteManager().getSprite(e.getEffectType()), 5, y + 1, 14, 14);
+                Theme.text(ctx, names.get(i), 25, y + 2, good ? Theme.main() : Theme.strong(Theme.RED));
+                Theme.textRight(ctx, times.get(i), wide - 7, y + 2,
                         blink ? Theme.strong(Theme.YELLOW) : Theme.muted());
+                int[] known = EFFECT_TIME.get(e.getEffectType());
+                float part = e.isInfinite() ? 1 : known == null || known[1] <= 0 ? 1
+                        : (float) e.getDuration() / known[1];
+                Theme.bar(ctx, 25, y + 13, wide - 32, part, ending ? Theme.YELLOW
+                        : 0xFF000000 | e.getEffectType().value().getColor());
             }
         });
     }
@@ -498,17 +580,23 @@ public final class Hud {
             return new View(Theme.width("Броня появится тут") + 14, 20,
                     ctx -> Theme.text(ctx, "Броня появится тут", 7, 6, Theme.muted()));
         }
-        return new View(6 + items.size() * 27, 35, ctx -> {
+        return new View(5 + items.size() * 25, 34, ctx -> {
             for (int i = 0; i < items.size(); i++) {
                 ItemStack stack = items.get(i);
-                int x = 3 + i * 27;
-                ctx.drawItem(stack, x + 5, 3);
-                if (!stack.isDamageable()) continue;
+                int x = 4 + i * 25;
                 int left = percent(stack);
                 int color = left <= LOW_ARMOR ? Theme.RED : left <= 35 ? Theme.YELLOW : Theme.GREEN;
-                Theme.textCenter(ctx, String.valueOf(left), x + 13, 20,
+                Theme.round(ctx, x, 4, 22, 26, 4, Theme.field(false));
+                // Клетка залита снизу настолько, насколько вещь цела
+                if (stack.isDamageable()) {
+                    int filled = Math.max(2, 26 * left / 100);
+                    Theme.round(ctx, x, 30 - filled, 22, filled, 4, Theme.alpha(color, 0.42f), Theme.alpha(color, 0.2f));
+                }
+                ctx.drawItem(stack, x + 3, 5);
+                if (!stack.isDamageable()) continue;
+                String text = left + "%";
+                Theme.small(ctx, text, x + 11 - Theme.smallWidth(text) / 2f, 22.5f,
                         left <= 35 ? Theme.strong(color) : Theme.main());
-                Theme.bar(ctx, x + 4, 30, 19, left / 100f, color);
             }
         });
     }

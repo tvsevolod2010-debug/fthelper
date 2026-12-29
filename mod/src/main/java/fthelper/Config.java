@@ -105,8 +105,6 @@ final class Config {
     static final Line AH_RECENT = new Line("ahRecent"); // последние запросы, каждый с новой строки
 
     // Полезное
-    static final Flag ZOOM = new Flag("zoom", true);
-    static final Number ZOOM_POWER = new Number("zoomPower", 4, 2, 10);
     static final Flag BRIGHT = new Flag("bright", false);
     static final Number OLD_GAMMA = new Number("oldGamma", 50, 0, 100);
 
@@ -116,6 +114,13 @@ final class Config {
     static final Number OPACITY = new Number("themeOpacity", 60, 20, 100);
     static final Number RADIUS = new Number("themeRadius", 6, 0, 9);
     static final Flag LIGHT = new Flag("themeLight", false);
+    static final Flag RAINBOW = new Flag("themeRainbow", false); // цвет темы медленно плывёт по кругу
+    static final Flag EDGE = new Flag("themeEdge", false);       // кромка панелей цвета темы
+
+    // Окно меню: сдвиг от центра экрана и размер
+    static final Number MENU_X = new Number("menuX", 0, -4000, 4000);
+    static final Number MENU_Y = new Number("menuY", 0, -4000, 4000);
+    static final Number MENU_SCALE = new Number("menuScale", 100, 60, 180);
 
     private static final Path FILE = file("fthelper.properties");
 
