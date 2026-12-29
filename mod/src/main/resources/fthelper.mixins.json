@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "package": "fthelper.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "GameRendererMixin",
+    "HandledScreenAccessor",
+    "HandledScreenMixin",
+    "InGameHudMixin",
+    "NetworkHandlerMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}
