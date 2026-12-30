@@ -7,6 +7,14 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - folder: mod
+            name: TrepHelper
+          - folder: studio
+            name: TrepStudio
     steps:
       - uses: actions/checkout@v4
 
@@ -20,12 +28,12 @@ jobs:
           gradle-version: '8.12.1'
 
       - name: Build mod
-        working-directory: mod
+        working-directory: ${{ matrix.folder }}
         run: gradle build --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fthelper
+          name: ${{ matrix.name }}
           path: |
-            mod/build/libs/*.jar
-            !mod/build/libs/*-sources.jar
+            ${{ matrix.folder }}/build/libs/*.jar
+            !${{ matrix.folder }}/build/libs/*-sources.jar
