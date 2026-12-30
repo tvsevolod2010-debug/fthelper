@@ -14,13 +14,14 @@ import java.util.Map;
 
 /** Рисование меню: цвета, скругления, текст и маленькие картинки. */
 final class Ui {
-    static final int BACK = 0xFF14110F;
-    static final int PANEL = 0xFF1C1815;
-    static final int CARD = 0xFF26201C;
-    static final int HOVER = 0xFF322A24;
-    static final int LINE = 0xFF40372F;
-    static final int TEXT = 0xFFF5EEE6;
-    static final int MUTED = 0xFFA2968A;
+    static final int BACK = 0xFF0B0B0D;
+    static final int PANEL = 0xFF141417;
+    static final int CARD = 0xFF1C1C20;
+    static final int HOVER = 0xFF28282E;
+    static final int LINE = 0xFF34343C;
+    static final int TEXT = 0xFFF2F2F5;
+    static final int MUTED = 0xFF9A9AA6;
+    static final int DIM = 0xFF66666F;
 
     private static final float SMALL = 0.75f;
 
@@ -157,11 +158,11 @@ final class Ui {
 
     /** Шахматка под прозрачной картинкой. */
     static void checker(DrawContext ctx, int x, int y, int w, int h, int cell) {
-        ctx.fill(x, y, x + w, y + h, 0xFF2A2521);
+        ctx.fill(x, y, x + w, y + h, 0xFF1E1E22);
         for (int cy = 0; cy * cell < h; cy++) {
             for (int cx = cy % 2; cx * cell < w; cx += 2) {
                 ctx.fill(x + cx * cell, y + cy * cell, x + Math.min(w, (cx + 1) * cell),
-                        y + Math.min(h, (cy + 1) * cell), 0xFF342E29);
+                        y + Math.min(h, (cy + 1) * cell), 0xFF26262B);
             }
         }
     }

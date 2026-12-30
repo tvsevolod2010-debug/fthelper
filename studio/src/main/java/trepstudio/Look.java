@@ -11,6 +11,8 @@ final class Look {
     static final int NONE = -1;    // палитра не выбрана, цвета игры
     static final int CUSTOM = -2;  // палитра из своего цвета
 
+    static final int NO_COLOR = -1;
+
     enum Pattern {
         PLAIN("Ровный", false), DIAGONAL("Перелив", false), HALVES("Две стороны", false),
         STRIPES("Полосы", false), SPARKS("Искры", false), CRACKS("Трещины", false),
@@ -26,11 +28,16 @@ final class Look {
         }
     }
 
+    static final int MAX_CLEAR = 85; // совсем невидимую вещь легко потерять
+
     int palette = NONE;
     int color = 0xFF7A2F;
     Pattern pattern = Pattern.PLAIN;
     int shape;                     // 0 значит форма игры
     String art;                    // чужой рисунок, см. Packs. null значит рисунок игры
+    int detail = NO_COLOR;         // цвет рукояти или деталей, NO_COLOR значит не менять
+    int shade = NO_COLOR;          // цвет теней
+    int clear;                     // 0..85: прозрачность
     int trim;                      // 0..100: короче меч, ниже огонь, меньше тотем
     boolean keepHandle = true;
     int strength = 100;            // насколько сильно перекрашивать
@@ -44,7 +51,8 @@ final class Look {
 
     boolean isDefault() {
         return palette == NONE && pattern == Pattern.PLAIN && shape == 0 && hue == 0
-                && saturation == 100 && light == 100 && pixels == null && art == null && trim == 0;
+                && saturation == 100 && light == 100 && pixels == null && art == null && trim == 0
+                && detail == NO_COLOR && shade == NO_COLOR && clear == 0;
     }
 
     boolean moving() {
@@ -63,6 +71,9 @@ final class Look {
         l.pattern = pattern;
         l.shape = shape;
         l.art = art;
+        l.detail = detail;
+        l.shade = shade;
+        l.clear = clear;
         l.trim = trim;
         l.keepHandle = keepHandle;
         l.strength = strength;
@@ -80,6 +91,8 @@ final class Look {
     void paintLike(Look other) {
         palette = other.palette;
         color = other.color;
+        detail = other.detail;
+        shade = other.shade;
         pattern = other.pattern;
         keepHandle = other.keepHandle;
         strength = other.strength;
@@ -96,6 +109,9 @@ final class Look {
                 pattern.name(), shape, keepHandle ? 1 : 0, strength, hue, saturation, light, speed);
         if (art != null) base += ",@" + URLEncoder.encode(art, StandardCharsets.UTF_8).replace("+", "%20");
         if (trim > 0) base += ",t" + trim;
+        if (detail >= 0) base += String.format(Locale.ROOT, ",d%06x", detail);
+        if (shade >= 0) base += String.format(Locale.ROOT, ",s%06x", shade);
+        if (clear > 0) base += ",c" + clear;
         return pixels == null ? base : base + "," + pixelW + "x" + pixelH + "," + Pixels.pack(pixels);
     }
 
@@ -122,6 +138,15 @@ final class Look {
             }
             if (p.length > next && p[next].startsWith("t")) {
                 l.trim = limit(Integer.parseInt(p[next++].substring(1)), 0, 100);
+            }
+            if (p.length > next && p[next].startsWith("d")) {
+                l.detail = Integer.parseInt(p[next++].substring(1), 16) & 0xFFFFFF;
+            }
+            if (p.length > next && p[next].startsWith("s")) {
+                l.shade = Integer.parseInt(p[next++].substring(1), 16) & 0xFFFFFF;
+            }
+            if (p.length > next && p[next].startsWith("c")) {
+                l.clear = limit(Integer.parseInt(p[next++].substring(1)), 0, MAX_CLEAR);
             }
             if (p.length > next + 1) {
                 String[] size = p[next].split("x");

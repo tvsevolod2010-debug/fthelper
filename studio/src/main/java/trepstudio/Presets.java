@@ -11,12 +11,11 @@ final class Presets {
             look.palette = palette;
             look.pattern = switch (t.group()) {
                 case WEAPONS -> weapon;
-                case ARMOR -> armor;
+                case ARMOR, GLINT -> armor;
                 default -> Look.Pattern.PLAIN;
             };
             if (t.shapes() == Shapes.Kind.SWORD) look.shape = sword;
             if (t.shapes() == Shapes.Kind.TOTEM) look.shape = totem;
-            if (t.shapes() == Shapes.Kind.AXE) look.shape = 1 + sword % (Shapes.names(Shapes.Kind.AXE).length - 1);
             if (t.shapes() == Shapes.Kind.ORB) look.shape = totem;
             if (t.shapes() == Shapes.Kind.CROSSHAIR) {
                 look = new Look();
@@ -29,7 +28,7 @@ final class Presets {
             Config.LOOKS.clear();
             for (Catalog.Thing t : Catalog.all()) {
                 boolean fits = t.group() == Catalog.Group.WEAPONS || t.group() == Catalog.Group.ARMOR
-                        || EXTRA.contains(t.key());
+                        || t.glint() || EXTRA.contains(t.key());
                 if (fits) Config.setLook(t.key(), look(t));
             }
         }

@@ -28,6 +28,8 @@ final class Config {
     static final Set<String> FAVORITES = new TreeSet<>();
 
     static boolean enabled = true;
+    static boolean glint = true;   // блеск зачарованных вещей
+    static boolean trims = true;   // узоры отделки на броне
     static int accent = 0xFFA23A;
 
     private static final Path DIR = FabricLoader.getInstance().getConfigDir().resolve("trepstudio");
@@ -58,6 +60,8 @@ final class Config {
             return;
         }
         enabled = Boolean.parseBoolean(p.getProperty("enabled", "true"));
+        glint = Boolean.parseBoolean(p.getProperty("glint", "true"));
+        trims = Boolean.parseBoolean(p.getProperty("trims", "true"));
         int color = Color.parse(p.getProperty("accent", ""));
         if (color >= 0) accent = color;
         for (String id : p.getProperty("favorites", "").split("\n")) if (!id.isBlank()) FAVORITES.add(id);
@@ -87,6 +91,8 @@ final class Config {
     static void save() {
         Properties p = new Properties();
         p.setProperty("enabled", String.valueOf(enabled));
+        p.setProperty("glint", String.valueOf(glint));
+        p.setProperty("trims", String.valueOf(trims));
         p.setProperty("accent", Color.hex(accent));
         p.setProperty("favorites", String.join("\n", FAVORITES));
         LOOKS.forEach((key, look) -> p.setProperty("look." + key, look.write()));

@@ -17,8 +17,10 @@ final class Catalog {
 
     enum Group {
         WEAPONS("Оружие", "netherite_sword"), ARMOR("Броня", "netherite_chestplate"),
-        STUFF("Предметы", "totem_of_undying"), WORLD("Мир", "grass_block"),
-        INTERFACE("Интерфейс", "item_frame"), SOUNDS("Звуки", "note_block"), PACKS("Паки", "painting"), BUILDS("Сборки", "bundle");
+        GLINT("Блеск чар", "enchanted_book"), FOOD("Еда", "golden_carrot"), MISC("Прочее", "ender_eye"),
+        TALISMANS("Талисманы", "totem_of_undying"),
+        WORLD("Мир", "grass_block"), INTERFACE("Экран", "item_frame"), SOUNDS("Звуки", "note_block"),
+        PACKS("Паки", "painting"), BUILDS("Сборки", "bundle");
 
         final String title;
         final String icon;
@@ -27,7 +29,15 @@ final class Catalog {
             this.title = title;
             this.icon = icon;
         }
+
+        /** Обычные предметы, которые держат в руке или в инвентаре. */
+        boolean items() {
+            return this == FOOD || this == MISC || this == TALISMANS;
+        }
     }
+
+    /** Материалы оружия и брони. Остальные на FunTime не носят. */
+    static final String[] METALS = {"netherite", "diamond"};
 
     /** atlas == null: обычный файл. Иначе sprite это имя внутри общего листа. */
     record Tex(String atlas, String sprite, String file) {
@@ -63,17 +73,35 @@ final class Catalog {
             return textures.isEmpty();
         }
 
+        /** Номер материала в METALS или -1. */
+        int metal() {
+            if (group != Group.WEAPONS && group != Group.ARMOR) return -1;
+            for (int i = 0; i < METALS.length; i++) if (key.startsWith(METALS[i] + "_")) return i;
+            return -1;
+        }
+
+        /** Общее имя вещи из разных материалов: у обоих мечей это sword. */
+        String family() {
+            return metal() < 0 ? key : key.substring(METALS[metal()].length() + 1);
+        }
+
         /** Как эту вещь можно сделать незаметнее в бою. */
         Pixels.Trim trim() {
             if (key.endsWith("_sword")) return Pixels.Trim.SWORD;
             if (key.equals("fire") || key.equals("soul_fire")) return Pixels.Trim.LOW;
-            return group == Group.STUFF ? Pixels.Trim.SMALL : Pixels.Trim.NONE;
+            return group.items() ? Pixels.Trim.SMALL : Pixels.Trim.NONE;
         }
 
         /** Картинка для карточек и Студии: у брони это значок, а не развёртка. */
         Tex main() {
             for (Tex t : textures) if (t.sprite() != null) return t;
             return textures.get(0);
+        }
+
+        /** На чём рисуют в Студии: у брони это выкройка, которую видно на игроке. */
+        Tex canvas() {
+            if (group != Group.ARMOR) return main();
+            return textures.stream().filter(t -> t.sprite() == null).findFirst().orElse(main());
         }
 
         Item item() {
@@ -91,64 +119,42 @@ final class Catalog {
     static final String GLOW = "color/glow";
 
     static {
-        String[][] metals = {{"netherite", "Незеритов"}, {"diamond", "Алмазн"}, {"iron", "Железн"},
-                {"golden", "Золот"}, {"stone", "Каменн"}, {"wooden", "Деревянн"}};
-        for (String[] m : metals) sword(m[0] + "_sword", male(m[1]) + " меч");
-        for (String[] m : metals) {
-            add(m[0] + "_axe", male(m[1]) + " топор", Group.WEAPONS, m[0] + "_axe", Shapes.Kind.AXE, Tex.item(m[0] + "_axe"));
-        }
-        for (int i = 0; i < 4; i++) weapon(metals[i][0] + "_pickaxe", metals[i][1] + "ая кирка");
-        for (int i = 0; i < 4; i++) weapon(metals[i][0] + "_shovel", metals[i][1] + "ая лопата");
-        add("bow", "Лук", Group.WEAPONS, "bow", Shapes.Kind.NONE, Tex.item("bow"),
-                Tex.item("bow_pulling_0"), Tex.item("bow_pulling_1"), Tex.item("bow_pulling_2"));
-        add("crossbow", "Арбалет", Group.WEAPONS, "crossbow", Shapes.Kind.NONE, Tex.item("crossbow_standby"),
-                Tex.item("crossbow_pulling_0"), Tex.item("crossbow_pulling_1"), Tex.item("crossbow_pulling_2"),
-                Tex.item("crossbow_arrow"), Tex.item("crossbow_firework"));
-        add("trident", "Трезубец", Group.WEAPONS, "trident", Shapes.Kind.NONE, Tex.item("trident"),
-                Tex.file("entity/trident"));
-        weapon("mace", "Булава");
-        add("shield", "Щит", Group.WEAPONS, "shield", Shapes.Kind.NONE, Tex.shield("shield_base"),
-                Tex.shield("shield_base_nopattern"));
-        add("fishing_rod", "Удочка", Group.WEAPONS, "fishing_rod", Shapes.Kind.NONE,
-                Tex.item("fishing_rod"), Tex.item("fishing_rod_cast"));
-        add("arrow", "Стрела", Group.WEAPONS, "arrow", Shapes.Kind.NONE, Tex.item("arrow"),
-                Tex.file("entity/projectiles/arrow"));
+        add("netherite_sword", "Незеритовый меч", Group.WEAPONS, "netherite_sword", Shapes.Kind.SWORD, Tex.item("netherite_sword"));
+        add("diamond_sword", "Алмазный меч", Group.WEAPONS, "diamond_sword", Shapes.Kind.SWORD, Tex.item("diamond_sword"));
+        item("netherite_pickaxe", "Незеритовая кирка", Group.WEAPONS, Shapes.Kind.NONE);
+        item("diamond_pickaxe", "Алмазная кирка", Group.WEAPONS, Shapes.Kind.NONE);
 
-        armor("netherite", "netherite", "Незеритовая броня");
-        armor("diamond", "diamond", "Алмазная броня");
-        armor("iron", "iron", "Железная броня");
-        armor("golden", "gold", "Золотая броня");
-        armor("chainmail", "chainmail", "Кольчуга");
+        armor("netherite", "Незеритовая броня");
+        armor("diamond", "Алмазная броня");
         add("elytra", "Элитры", Group.ARMOR, "elytra", Shapes.Kind.NONE, Tex.item("elytra"),
                 Tex.item("elytra_broken"), Tex.item("broken_elytra"), Tex.file("entity/equipment/wings/elytra"));
-        ALL.add(new Thing("glint", "Блеск чар", Group.ARMOR, "enchanted_book", Shapes.Kind.NONE, true,
+        ALL.add(new Thing("glint", "Блеск чар", Group.GLINT, "enchanted_book", Shapes.Kind.NONE, true,
                 List.of(new Tex(null, null, ItemRenderer.ITEM_ENCHANTMENT_GLINT.getPath()),
                         new Tex(null, null, ItemRenderer.ENTITY_ENCHANTMENT_GLINT.getPath()))));
 
-        add("totem_of_undying", "Тотем", Group.STUFF, "totem_of_undying", Shapes.Kind.TOTEM,
-                Tex.item("totem_of_undying"));
-        stuff("golden_apple", "Золотое яблоко");
-        orb("ender_pearl", "Эндер-жемчуг");
-        orb("ender_eye", "Око Эндера");
-        stuff("chorus_fruit", "Плод хоруса");
-        stuff("experience_bottle", "Пузырёк опыта");
-        add("firework_rocket", "Фейерверк", Group.STUFF, "firework_rocket", Shapes.Kind.NONE,
-                Tex.item("firework_rocket"));
-        stuff("potion", "Бутылка зелья");
-        stuff("splash_potion", "Взрывное зелье");
-        stuff("end_crystal", "Кристалл Энда");
-        orb("snowball", "Снежок");
-        stuff("netherite_ingot", "Незеритовый слиток");
-        stuff("diamond", "Алмаз");
-        stuff("emerald", "Изумруд");
-        stuff("gold_ingot", "Золотой слиток");
-        stuff("cooked_beef", "Стейк");
-        stuff("golden_carrot", "Золотая морковь");
-        stuff("sugar", "Сахар");
-        stuff("gunpowder", "Порох");
-        stuff("book", "Книга");
-        stuff("enchanted_book", "Чародейская книга");
-        stuff("name_tag", "Бирка");
+        item("golden_apple", "Золотое яблоко", Group.FOOD, Shapes.Kind.NONE);
+        item("golden_carrot", "Золотая морковь", Group.FOOD, Shapes.Kind.NONE);
+        item("chorus_fruit", "Плод хоруса", Group.FOOD, Shapes.Kind.NONE);
+        item("cooked_beef", "Стейк", Group.FOOD, Shapes.Kind.NONE);
+
+        item("ender_pearl", "Эндер-жемчуг", Group.MISC, Shapes.Kind.ORB);
+        item("ender_eye", "Дезориентация", Group.MISC, Shapes.Kind.ORB);
+        item("experience_bottle", "Пузырёк опыта", Group.MISC, Shapes.Kind.NONE);
+        item("potion", "Зелье", Group.MISC, Shapes.Kind.NONE);
+        item("splash_potion", "Взрывное зелье", Group.MISC, Shapes.Kind.NONE);
+        item("firework_rocket", "Фейерверк", Group.MISC, Shapes.Kind.NONE);
+        item("end_crystal", "Кристалл Энда", Group.MISC, Shapes.Kind.NONE);
+        item("snowball", "Снежок", Group.MISC, Shapes.Kind.ORB);
+        item("wind_charge", "Заряд ветра", Group.MISC, Shapes.Kind.NONE);
+        item("fire_charge", "Огненный шар", Group.MISC, Shapes.Kind.NONE);
+        item("netherite_scrap", "Незеритовый лом", Group.MISC, Shapes.Kind.NONE);
+        item("dried_kelp", "Сушёная ламинария", Group.MISC, Shapes.Kind.NONE);
+        item("phantom_membrane", "Мембрана фантома", Group.MISC, Shapes.Kind.NONE);
+        item("sugar", "Сахар", Group.MISC, Shapes.Kind.NONE);
+        item("netherite_ingot", "Незеритовый слиток", Group.MISC, Shapes.Kind.NONE);
+        item("diamond", "Алмаз", Group.MISC, Shapes.Kind.NONE);
+
+        item("totem_of_undying", "Тотем", Group.TALISMANS, Shapes.Kind.TOTEM);
 
         color(SKY, "Небо днём", "light_blue_dye");
         color(NIGHT, "Небо ночью", "black_dye");
@@ -168,7 +174,7 @@ final class Catalog {
         add("sun", "Солнце", Group.WORLD, "sunflower", Shapes.Kind.NONE, Tex.file("environment/sun"));
         add("moon", "Луна", Group.WORLD, "clock", Shapes.Kind.NONE, Tex.file("environment/moon_phases"));
 
-        particles("crit", "Частицы крита", "iron_sword", "critical_hit", 0);
+        particles("crit", "Частицы крита", "diamond_sword", "critical_hit", 0);
         particles("magic_crit", "Частицы чар", "enchanted_book", "enchanted_hit", 0);
         particles("sweep", "Взмах меча", "diamond_sword", "sweep_", 8);
         particles("damage", "Частицы урона", "red_dye", "damage", 0);
@@ -186,7 +192,7 @@ final class Catalog {
                 Tex.gui("hud/heart/absorbing_full"), Tex.gui("hud/heart/absorbing_half"));
         add("food", "Голод", Group.INTERFACE, "chicken", Shapes.Kind.NONE, Tex.gui("hud/food_full"),
                 Tex.gui("hud/food_half"));
-        add("armor_bar", "Полоска брони", Group.INTERFACE, "iron_chestplate", Shapes.Kind.NONE,
+        add("armor_bar", "Полоска брони", Group.INTERFACE, "diamond_chestplate", Shapes.Kind.NONE,
                 Tex.gui("hud/armor_full"), Tex.gui("hud/armor_half"));
         add("experience", "Полоска опыта", Group.INTERFACE, "experience_bottle", Shapes.Kind.NONE,
                 Tex.gui("hud/experience_bar_progress"));
@@ -207,24 +213,8 @@ final class Catalog {
         ALL.add(new Thing(key, title, group, icon, shapes, false, List.of(textures)));
     }
 
-    private static String male(String metal) {
-        return metal + (metal.equals("Золот") ? "ой" : "ый");
-    }
-
-    private static void sword(String name, String title) {
-        add(name, title, Group.WEAPONS, name, Shapes.Kind.SWORD, Tex.item(name));
-    }
-
-    private static void weapon(String name, String title) {
-        add(name, title, Group.WEAPONS, name, Shapes.Kind.NONE, Tex.item(name));
-    }
-
-    private static void stuff(String name, String title) {
-        add(name, title, Group.STUFF, name, Shapes.Kind.NONE, Tex.item(name));
-    }
-
-    private static void orb(String name, String title) {
-        add(name, title, Group.STUFF, name, Shapes.Kind.ORB, Tex.item(name));
+    private static void item(String name, String title, Group group, Shapes.Kind shapes) {
+        add(name, title, group, name, shapes, Tex.item(name));
     }
 
     private static void color(String key, String title, String icon) {
@@ -239,11 +229,11 @@ final class Catalog {
         add(key, title, Group.WORLD, icon, Shapes.Kind.NONE, list.toArray(new Tex[0]));
     }
 
-    private static void armor(String item, String file, String title) {
-        add(item + "_armor", title, Group.ARMOR, item + "_chestplate", Shapes.Kind.NONE,
-                Tex.item(item + "_chestplate"), Tex.item(item + "_helmet"), Tex.item(item + "_leggings"),
-                Tex.item(item + "_boots"), Tex.file("entity/equipment/humanoid/" + file),
-                Tex.file("entity/equipment/humanoid_leggings/" + file));
+    private static void armor(String metal, String title) {
+        add(metal + "_armor", title, Group.ARMOR, metal + "_chestplate", Shapes.Kind.ARMOR,
+                Tex.item(metal + "_chestplate"), Tex.item(metal + "_helmet"), Tex.item(metal + "_leggings"),
+                Tex.item(metal + "_boots"), Tex.file("entity/equipment/humanoid/" + metal),
+                Tex.file("entity/equipment/humanoid_leggings/" + metal));
     }
 
     static List<Thing> of(Group group) {

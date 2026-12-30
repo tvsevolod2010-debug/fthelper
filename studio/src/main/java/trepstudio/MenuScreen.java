@@ -30,13 +30,13 @@ import java.util.TreeMap;
  * Каждый кадр заново запоминает, где какие кнопки, поэтому отдельных виджетов нет.
  */
 final class MenuScreen extends Screen {
-    static final int W = 470;
-    static final int H = 262;
-    private static final int TOP = 28;
-    private static final int LEFT = 84;
-    private static final int RIGHT = W - 156; // начало правой панели
+    static final int W = 480;
+    static final int H = 270;
+    private static final int TOP = 24;
+    private static final int LEFT = 96;       // правый край разделов
+    private static final int RIGHT = W - 130; // начало правой панели
 
-    private enum Tab { COLOR("Цвет"), PATTERN("Узор"), SHAPE("Вид"), MORE("Ещё");
+    private enum Tab { COLOR("Цвет"), PATTERN("Узор"), MORE("Ещё");
         final String title;
 
         Tab(String title) {
@@ -54,6 +54,7 @@ final class MenuScreen extends Screen {
     private static Catalog.Group group = Catalog.Group.WEAPONS;
     private static String selected = "netherite_sword";
     private static Tab tab = Tab.COLOR;
+    private static int zone; // какой цвет сейчас меняют: 0 основа, 1 детали, 2 тени
     private static Studio studio; // открытая Студия или null
 
     private final List<Hit> hits = new ArrayList<>();
@@ -84,7 +85,8 @@ final class MenuScreen extends Screen {
     }
 
     private final Scroll list = new Scroll();
-    private final Scroll side = new Scroll(); // список видов справа
+    private final Scroll side = new Scroll(); // настройки справа
+    private final Scroll menu = new Scroll(); // разделы
     private final Ui.Smooth opening = new Ui.Smooth();
 
     /** Поле, куда сейчас печатают: "search", "hex" или "build:Название". */
@@ -153,7 +155,7 @@ final class MenuScreen extends Screen {
         my = (mouseY - top) / scale;
         hits.clear();
         skyBudget = 1;
-        side.area = new int[4]; // если списка на экране нет, колесо его не крутит
+        for (Scroll scroll : new Scroll[]{list, side, menu}) scroll.area = new int[4]; // чего нет на экране, то колесо не крутит
         clip = null;
         tip = null;
 
@@ -162,22 +164,21 @@ final class MenuScreen extends Screen {
         matrices.translate(left, top, 0f);
         matrices.scale(scale, scale, 1f);
         Ui.round(ctx, -2, -1, W + 4, H + 4, 10, 0x50000000);
-        Ui.framed(ctx, 0, 0, W, H, 8, Ui.BACK, Ui.LINE);
+        Ui.framed(ctx, 0, 0, W, H, 9, Ui.BACK, Ui.LINE);
         if (studio != null) {
             studio.render(this, ctx);
         } else {
-            header(ctx);
             sidebar(ctx);
-            // Поиск вещей работает из любого раздела, а в «Паках» он ищет паки
-            boolean searching = !search.isBlank() && group != Catalog.Group.PACKS;
-            switch (searching ? Catalog.Group.WEAPONS : group) {
+            header(ctx);
+            switch (group) {
                 case SOUNDS -> sounds(ctx);
                 case BUILDS -> builds(ctx);
                 case PACKS -> packs(ctx);
                 default -> {
-                    if (bigModel && search.isBlank() && mannequin.fits(Catalog.get(selected))) model(ctx);
-                    else grid(ctx);
-                    details(ctx);
+                    Catalog.Thing t = Catalog.get(selected);
+                    if (bigModel && mannequin.fits(t)) model(ctx, t);
+                    else things(ctx, t);
+                    details(ctx, t);
                 }
             }
         }
@@ -186,133 +187,273 @@ final class MenuScreen extends Screen {
         matrices.pop();
     }
 
+    /** Раздел занимает всё окно, без правой панели. */
+    private static boolean wide() {
+        return Catalog.of(group).isEmpty();
+    }
+
     private void header(DrawContext ctx) {
-        Ui.round(ctx, 8, 8, 14, 14, 4, Ui.accent());
-        ctx.fill(11, 11, 19, 13, Ui.on(Ui.accent()));
-        ctx.fill(14, 13, 16, 19, Ui.on(Ui.accent()));
-        Ui.text(ctx, "TrepStudio", 27, 11, Ui.TEXT);
-
-        boolean typing = field.equals("search");
-        int sx = LEFT + 6;
-        Ui.framed(ctx, sx, 7, 132, 16, 5, Ui.PANEL, typing ? Ui.accent() : Ui.LINE);
-        String text = typing || !search.isEmpty() ? search + (typing && blink() ? "_" : "") : group == Catalog.Group.PACKS ? "Поиск пака" : "Поиск вещи";
-        Ui.text(ctx, tail(text, 118), sx + 6, 11, search.isEmpty() && !typing ? Ui.MUTED : Ui.TEXT);
-        hit(sx, 7, 132, 16, () -> focus("search", search));
-
-        int x = W - 8;
-        x = button(ctx, "×", x - 18, 7, 18, false, "Закрыть", this::close);
-        x = button(ctx, Config.enabled ? "Включено" : "Выключено", x - 62, 7, 58, Config.enabled,
-                "Показать или спрятать весь новый вид", () -> {
-                    Config.enabled = !Config.enabled;
-                    Engine.applyAll();
-                });
-        x = button(ctx, "↶", x - 22, 7, 18, false, "Отменить (Ctrl+Z)", this::undo);
-        x = button(ctx, "?", x - 22, 7, 18, false, "Скопировать отчёт об ошибках, чтобы прислать его", () -> {
+        int x = wide() ? W - 8 : RIGHT - 6;
+        x = button(ctx, "×", x - 14, 6, 14, false, "Закрыть", this::close);
+        x = button(ctx, "?", x - 17, 6, 14, false, "Скопировать отчёт об ошибках, чтобы прислать его", () -> {
             MinecraftClient.getInstance().keyboard.setClipboard(Log.report());
             say("Отчёт скопирован");
         });
-        if (modelsDirty) {
-            button(ctx, "Обновить форму", x - 92, 7, 88, true,
-                    "Перезагрузит ресурсы: вещь в руке станет новой формы и чётче", this::rebuildModels);
+        x = button(ctx, "↶", x - 17, 6, 14, false, "Отменить (Ctrl+Z)", this::undo);
+        if (group != Catalog.Group.SOUNDS && group != Catalog.Group.BUILDS) {
+            boolean typing = field.equals("search");
+            x -= 65;
+            Ui.framed(ctx, x, 6, 62, 16, 5, Ui.PANEL, typing ? Ui.accent() : Ui.PANEL);
+            String text = typing || !search.isEmpty() ? search + (typing && blink() ? "_" : "") : "Поиск...";
+            while (Ui.smallWidth(text) > 52) text = text.substring(1);
+            Ui.small(ctx, text, x + 5, 11, search.isEmpty() && !typing ? Ui.MUTED : Ui.TEXT);
+            hit(x, 6, 62, 16, () -> focus("search", search));
         }
+        if (wide() && modelsDirty) {
+            x = button(ctx, "Сохранить", x - 62, 6, 58, true, "Записать вид и обновить ресурсы игры", this::save);
+        }
+        int left = LEFT + 8;
+        Ui.text(ctx, group.title, left, 10, Ui.TEXT);
+        if (wide()) return;
+        int at = left + Ui.width(group.title) + 5;
+        String title = Catalog.get(selected).title();
+        if (!title.equals(group.title)) Ui.small(ctx, Ui.smallCut(title, x - at - 3), at, 12, Ui.MUTED);
     }
 
     private void sidebar(DrawContext ctx) {
-        int y = TOP + 4;
+        int w = LEFT - 8;
+        int bottom = H - 56;
+        Ui.round(ctx, 8, 8, w, bottom - 12, 7, Ui.PANEL);
+        // Знак мода: буква T в ромбе цвета меню
+        int c = Ui.accent();
+        for (int i = 0; i < 7; i++) ctx.fill(22 - i, 14 + i, 23 + i, 15 + i, c);
+        for (int i = 0; i < 6; i++) ctx.fill(17 + i, 21 + i, 28 - i, 22 + i, c);
+        ctx.fill(19, 18, 26, 20, Ui.on(c));
+        ctx.fill(21, 20, 24, 24, Ui.on(c));
+        Ui.text(ctx, "TrepStudio", 34, 17, Ui.TEXT);
+
+        int y0 = 32;
+        int h = bottom - 8 - y0;
+        int row = 14;
+        beginList(ctx, menu, 12, y0, w - 6, h, Catalog.Group.values().length * row + 20);
+        int y = y0 - menu.shift();
         for (Catalog.Group g : Catalog.Group.values()) {
+            if (g == Catalog.Group.WEAPONS || g == Catalog.Group.WORLD) {
+                Ui.small(ctx, g == Catalog.Group.WEAPONS ? "ПРЕДМЕТЫ" : "РЕСУРСЫ", 16, y + 3, Ui.DIM);
+                y += 10;
+            }
             boolean on = g == group;
-            boolean over = over(6, y, LEFT - 10, 21);
-            if (on || over) Ui.round(ctx, 6, y, LEFT - 10, 21, 5, on ? Ui.CARD : Ui.PANEL);
-            if (on) Ui.round(ctx, 6, y + 5, 2, 12, 1, Ui.accent());
-            item(ctx, new ItemStack(Icons.of(g.icon)), 12, y + 5, 12);
-            Ui.small(ctx, g.title, 28, y + 8, on ? Ui.TEXT : Ui.MUTED);
-            hit(6, y, LEFT - 10, 21, () -> {
-                group = g;
-                search = "";
-                field = "";
-                list.toTop();
-                List<Catalog.Thing> things = Catalog.of(g);
-                if (!things.isEmpty()) select(things.get(0));
-            });
-            y += 22;
+            if (on || over(12, y, w - 10, row - 1)) Ui.round(ctx, 12, y, w - 10, row - 1, 4, on ? Ui.HOVER : Ui.CARD);
+            item(ctx, new ItemStack(Icons.of(g.icon)), 16, y + 1, 11);
+            Ui.small(ctx, g.title, 32, y + 4, on ? Ui.TEXT : Ui.MUTED);
+            hit(12, y, w - 10, row - 1, () -> open(g));
+            y += row;
         }
-        Ui.small(ctx, "Цвет меню", 10, H - 40, Ui.MUTED);
-        int[] accents = {0xFFA23A, 0xFF6B6B, 0xE77BE0, 0x8B8CFF, 0x4FC3F7, 0x59D68A, 0xE8E0D5};
+        endList(ctx, menu);
+
+        Ui.round(ctx, 8, bottom, w, 48, 7, Ui.PANEL);
+        toggle(ctx, "Замена", 14, bottom + 6, w - 12, Config.enabled, "Показать или спрятать весь новый вид", () -> {
+            Config.enabled = !Config.enabled;
+            Engine.applyAll();
+        });
+        toggle(ctx, "Блеск", 14, bottom + 20, w - 12, Config.glint, "Переливы на зачарованных вещах", () -> {
+            Config.glint = !Config.glint;
+            Engine.apply(Catalog.get("glint"));
+        });
+        int[] accents = {0xFFA23A, 0xFF6B6B, 0xE77BE0, 0x8B8CFF, 0x4FC3F7, 0x59D68A, 0xE4E4EA};
         for (int i = 0; i < accents.length; i++) {
-            int x = 10 + i * 10;
+            int x = 14 + i * 11;
             int color = accents[i];
-            if (Config.accent == color) Ui.round(ctx, x - 1, H - 31, 10, 10, 5, Ui.TEXT);
-            Ui.round(ctx, x, H - 30, 8, 8, 4, 0xFF000000 | color);
-            hit(x - 1, H - 31, 10, 10, () -> Config.accent = color);
+            if (Config.accent == color) Ui.round(ctx, x - 1, bottom + 35, 10, 10, 5, Ui.TEXT);
+            Ui.round(ctx, x, bottom + 36, 8, 8, 4, 0xFF000000 | color);
+            if (over(x - 1, bottom + 35, 10, 10)) tip = "Цвет меню";
+            hit(x - 1, bottom + 35, 10, 10, () -> Config.accent = color);
         }
     }
 
-    // ---------- Вещи ----------
+    private void open(Catalog.Group g) {
+        group = g;
+        search = "";
+        field = "";
+        list.toTop();
+        List<Catalog.Thing> things = Catalog.of(g);
+        if (!things.isEmpty()) select(things.get(0));
+    }
 
+    /** Строка с переключателем справа. */
+    private void toggle(DrawContext ctx, String title, int x, int y, int w, boolean on, String hint, Runnable press) {
+        Ui.small(ctx, title, x, y + 2, on ? Ui.TEXT : Ui.MUTED);
+        int sx = x + w - 17;
+        Ui.round(ctx, sx, y, 17, 10, 5, on ? Ui.accent() : Ui.LINE);
+        Ui.round(ctx, on ? sx + 8 : sx + 1, y + 1, 8, 8, 4, on ? Ui.on(Ui.accent()) : Ui.MUTED);
+        if (over(x, y - 1, w, 12) && hint != null) tip = hint;
+        hit(x, y - 1, w, 12, press);
+    }
+
+    // ---------- Вещи и их варианты ----------
+
+    /** Вещи в полоске сверху: раздел или то, что нашёл поиск. */
     private List<Catalog.Thing> shown() {
-        if (search.isBlank()) return Catalog.of(group);
+        List<Catalog.Thing> found = found();
+        return found.isEmpty() ? Catalog.of(group) : found;
+    }
+
+    private List<Catalog.Thing> found() {
+        if (search.isBlank()) return List.of();
         String wanted = search.toLowerCase(Locale.ROOT).strip();
         return Catalog.all().stream().filter(t -> t.title().toLowerCase(Locale.ROOT).contains(wanted)).toList();
     }
 
-    private void grid(DrawContext ctx) {
+    /** Разные материалы одной вещи: незеритовый и алмазный меч. */
+    private static List<Catalog.Thing> metals(Catalog.Thing t) {
+        if (t.metal() < 0) return List.of();
+        return Catalog.of(t.group()).stream().filter(o -> o.metal() >= 0 && o.family().equals(t.family())).toList();
+    }
+
+    private void things(DrawContext ctx, Catalog.Thing now) {
         int x0 = LEFT + 6;
-        int y0 = TOP + 4;
-        int w = RIGHT - x0 - 8;
-        int h = H - y0 - 8;
-        int columns = 4;
-        int cw = (w - 6 - 4 * (columns - 1)) / columns;
-        int ch = 48;
-        List<Catalog.Thing> things = shown();
-        if (things.isEmpty()) {
+        int w = RIGHT - 6 - x0;
+        int y = TOP + 2;
+
+        // Полоска вещей. Один и тот же предмет из разных материалов показываем один раз
+        List<Catalog.Thing> cells = new ArrayList<>();
+        for (Catalog.Thing t : shown()) {
+            if (cells.stream().noneMatch(o -> o.group() == t.group() && o.family().equals(t.family()))) cells.add(t);
+        }
+        if (cells.size() > 1) {
+            int columns = Math.min(cells.size(), 11);
+            int rows = Math.min(3, (cells.size() + columns - 1) / columns);
+            Ui.round(ctx, x0, y, w, rows * 19 + 3, 6, Ui.PANEL);
+            int cw = (w - 4) / columns;
+            for (int i = 0; i < Math.min(cells.size(), rows * columns); i++) {
+                Catalog.Thing t = cells.get(i);
+                boolean on = t.group() == now.group() && t.family().equals(now.family());
+                int x = x0 + 2 + i % columns * cw;
+                int cy = y + 2 + i / columns * 19;
+                boolean over = over(x, cy, cw, 18);
+                if (on || over) Ui.framed(ctx, x, cy, cw, 18, 5, on ? Ui.HOVER : Ui.CARD, on ? Ui.LINE : Ui.CARD);
+                item(ctx, new ItemStack(t.item()), x + (cw - 14) / 2, cy + 2, 14);
+                boolean own = !Config.look(t.key()).isDefault()
+                        || metals(t).stream().anyMatch(o -> !Config.look(o.key()).isDefault());
+                if (own) Ui.round(ctx, x + cw - 6, cy + 3, 3, 3, 1, Ui.accent());
+                if (over) tip = metals(t).size() > 1 ? t.title().substring(t.title().indexOf(' ') + 1) : t.title();
+                hit(x, cy, cw, 18, () -> {
+                    // Материал остаётся прежним: из алмазного меча попадаем в алмазную кирку
+                    select(metals(t).stream().filter(o -> o.metal() == now.metal()).findFirst().orElse(t));
+                });
+            }
+            y += rows * 19 + 6;
+        }
+        List<Catalog.Thing> metals = metals(now);
+        if (metals.size() > 1) {
+            Ui.round(ctx, x0, y, w, 16, 6, Ui.PANEL);
+            int cw = (w - 4) / metals.size();
+            for (int i = 0; i < metals.size(); i++) {
+                Catalog.Thing t = metals.get(i);
+                int x = x0 + 2 + i * cw;
+                boolean on = t == now;
+                boolean over = over(x, y + 2, cw, 12);
+                if (on || over) Ui.round(ctx, x, y + 2, cw, 12, 4, on ? Ui.HOVER : Ui.CARD);
+                Ui.smallCenter(ctx, t.metal() == 0 ? "Незерит" : "Алмаз", x + cw / 2f, y + 5, on ? Ui.TEXT : Ui.MUTED);
+                if (!Config.look(t.key()).isDefault()) Ui.round(ctx, x + cw - 7, y + 6, 3, 3, 1, Ui.accent());
+                hit(x, y + 2, cw, 12, () -> select(t));
+            }
+            y += 19;
+        }
+
+        findViews(now);
+        List<View> views = visible();
+        Ui.small(ctx, "Варианты", x0 + 1, y + 2, Ui.TEXT);
+        Ui.small(ctx, String.valueOf(views.size()), x0 + 4 + Ui.smallWidth("Варианты"), y + 2, Ui.DIM);
+        if (now.group() == Catalog.Group.ARMOR) {
+            String title = "Убрать отделку";
+            int tw = Ui.smallWidth(title) + 23;
+            toggle(ctx, title, x0 + w - tw, y, tw, !Config.trims, "Спрятать узоры отделки на броне у всех игроков",
+                    () -> Config.trims = !Config.trims);
+        } else {
+            String hint = "Правый клик: в избранное";
+            Ui.small(ctx, hint, x0 + w - Ui.smallWidth(hint), y + 2, Ui.DIM);
+        }
+        y += 13;
+        grid(ctx, now, views, x0, y, w, H - 8 - y);
+    }
+
+    private void grid(DrawContext ctx, Catalog.Thing t, List<View> views, int x0, int y0, int w, int h) {
+        if (views.isEmpty()) {
             Ui.center(ctx, "Ничего не нашлось", x0 + w / 2, y0 + h / 2 - 4, Ui.MUTED);
             return;
         }
-        beginList(ctx, list, x0, y0, w, h, (things.size() + columns - 1) / columns * (ch + 4) - 4);
-        for (int i = 0; i < things.size(); i++) {
-            Catalog.Thing t = things.get(i);
+        int columns = 5;
+        int cw = (w - 5 - 4 * (columns - 1)) / columns;
+        int ch = 48;
+        Look look = Config.look(t.key());
+        beginList(ctx, list, x0, y0, w, h, (views.size() + columns - 1) / columns * (ch + 4) - 4);
+        for (int i = 0; i < views.size(); i++) {
+            View view = views.get(i);
             int x = x0 + i % columns * (cw + 4);
             int y = y0 + i / columns * (ch + 4) - list.shift();
             if (y > y0 + h || y + ch < y0) continue;
-            Look look = Config.look(t.key());
-            boolean on = t.key().equals(selected);
+            boolean on = view.on(look);
             boolean over = over(x, y, cw, ch);
-            Ui.framed(ctx, x, y, cw, ch, 5, over ? Ui.HOVER : on ? Ui.CARD : Ui.PANEL,
+            Ui.framed(ctx, x, y, cw, ch, 6, on ? Ui.HOVER : over ? Ui.CARD : Ui.PANEL,
                     on ? Ui.accent() : over ? Ui.LINE : Ui.PANEL);
-            picture(ctx, "card/" + t.key(), t, look, x + (cw - 24) / 2, y + 5, 24, true);
-            title(ctx, t.title(), x + cw / 2f, y + 32, cw - 4, on ? Ui.TEXT : Ui.MUTED);
-            if (!look.isDefault()) Ui.round(ctx, x + cw - 9, y + 5, 4, 4, 2, Ui.accent());
-            hit(x, y, cw, ch, () -> select(t));
+            Look sample = view.sample(look);
+            // Меняющийся вид узнаём по объекту, готовые варианты всегда одинаковые
+            String version = t.key() + "/" + view.id() + (view.follows() ? System.identityHashCode(look) : "");
+            if (view.kind() == Kind.DRAW && look.pixels == null) pencil(ctx, x + cw / 2 - 8, y + 11);
+            else picture(ctx, "card/" + i, version, t, sample, x + (cw - 28) / 2, y + 5, 28);
+            Ui.smallCenter(ctx, Ui.smallCut(view.title(), cw - 4), x + cw / 2f, y + 38, on || over ? Ui.TEXT : Ui.MUTED);
+            if (over && Ui.smallWidth(view.title()) > cw - 4) tip = view.title();
+            if (Config.FAVORITES.contains(view.id())) Ui.round(ctx, x + cw - 8, y + 4, 4, 4, 2, Ui.accent());
+            add(x, y, cw, ch, false, (button, px, py) -> {
+                if (button == 1) {
+                    favorite(view);
+                } else if (button == 0) {
+                    click();
+                    if (view.kind() == Kind.DRAW) openStudio(t);
+                    else edit(t, view::to);
+                }
+            });
         }
         endList(ctx, list);
     }
 
-    // Название в одну или две строки
-    private static void title(DrawContext ctx, String text, float middle, int y, int w, int color) {
-        int space = text.lastIndexOf(' ');
-        if (Ui.smallWidth(text) <= w || space < 0) {
-            Ui.smallCenter(ctx, Ui.smallCut(text, w), middle, y + 4, color);
-            return;
+    // Карандаш на карточке «Свой рисунок», пока рисунка нет
+    private static void pencil(DrawContext ctx, int x, int y) {
+        for (int i = 0; i < 10; i++) {
+            int px = x + 2 + i;
+            int py = y + 12 - i;
+            int c = i < 2 ? Ui.TEXT : i > 7 ? 0xFFE77B8E : Ui.accent();
+            ctx.fill(px, py, px + (i < 1 ? 1 : 3), py + 1, c);
+            ctx.fill(px, py - 1, px + (i < 1 ? 1 : 2), py, c);
         }
-        Ui.smallCenter(ctx, Ui.smallCut(text.substring(0, space), w), middle, y, color);
-        Ui.smallCenter(ctx, Ui.smallCut(text.substring(space + 1), w), middle, y + 8, color);
+        ctx.fill(x + 1, y + 15, x + 15, y + 16, Ui.LINE);
     }
 
-    // Крупный манекен смотрит за мышью. Стрелками рядом листаются вещи раздела
-    private void model(DrawContext ctx) {
+    // Крупный игрок вместо списка. Мышью его можно крутить
+    private void model(DrawContext ctx, Catalog.Thing t) {
         int x = LEFT + 6;
-        int y = TOP + 4;
-        int w = RIGHT - x - 8;
+        int y = TOP + 2;
+        int w = RIGHT - 6 - x;
         int h = H - y - 8;
-        Ui.round(ctx, x, y, w, h, 6, Ui.PANEL);
-        Catalog.Thing t = Catalog.get(selected);
-        int[] a = toScreen(x + 4, y + 16);
-        int[] b = toScreen(x + w - 4, y + h - 22);
-        outside(ctx, () -> mannequin.render(ctx, t, a[0], a[1], b[0], b[1], this));
+        Ui.round(ctx, x, y, w, h, 7, Ui.PANEL);
+        player(ctx, t, x + 4, y + 4, w - 8, h - 28);
         Ui.center(ctx, t.title(), x + w / 2, y + h - 15, Ui.TEXT);
         button(ctx, "‹", x + 6, y + h - 20, 18, false, "Предыдущая вещь", () -> step(-1));
         button(ctx, "›", x + w - 24, y + h - 20, 18, false, "Следующая вещь", () -> step(1));
         button(ctx, "К списку", x + w - 56, y + 6, 50, false, null, () -> bigModel = false);
+    }
+
+    private double grabbed; // где мышь взялась за игрока
+
+    private void player(DrawContext ctx, Catalog.Thing t, int x, int y, int w, int h) {
+        int[] a = toScreen(x, y);
+        int[] b = toScreen(x + w, y + h);
+        outside(ctx, () -> mannequin.render(ctx, t, a[0], a[1], b[0], b[1], (float) lookAt(a[0], b[0])));
+        area(x, y, w, h, (button, px, py) -> {
+            if (held != null) mannequin.turn += (float) (px - grabbed) * 2.4f;
+            grabbed = px;
+        });
     }
 
     private void step(int by) {
@@ -322,118 +463,225 @@ final class MenuScreen extends Screen {
         select(things.get(Math.floorMod(at + by, things.size())));
     }
 
-    /** Картинка вещи. Движущийся узор в карточке обновляется реже, чем в игре. */
-    private void picture(DrawContext ctx, String key, Catalog.Thing t, Look look, int x, int y, int size, boolean moves) {
+    /** Картинка вещи, у брони все четыре части. Движущийся узор здесь обновляется реже, чем в игре. */
+    private void picture(DrawContext ctx, String key, String version, Catalog.Thing t, Look look, int x, int y, int size) {
         if (t.colorOnly() && look.art != null) {
             skyPicture(ctx, look.art, x, y, size);
             return;
         }
         if (t.colorOnly()) {
             int c = World.color(look);
-            Ui.round(ctx, x, y, size, size, size / 5, c < 0 ? 0xFF5A5048 : 0xFF000000 | c);
+            Ui.round(ctx, x, y, size, size, size / 5, c < 0 ? 0xFF3A3A42 : 0xFF000000 | c);
             item(ctx, new ItemStack(t.item()), x + size / 4, y + size / 4, size / 2);
             return;
         }
-        long frame = moves && (look.moving() || Engine.animated(t, look)) ? (long) (Engine.time() * 8) : 0;
-        Ui.picture(ctx, key, System.identityHashCode(look) + ":" + frame + ":" + look.isDefault(),
-                () -> Engine.preview(t, look, frame / 8f), x, y, size);
+        long frame = look.moving() || Engine.animated(t, look) ? (long) (Engine.time() * 8) : 0;
+        if (t.shapes() == Shapes.Kind.ARMOR && look.pixels == null) {
+            int part = size / 2;
+            for (int i = 0; i < 4; i++) { // шлем и нагрудник сверху, поножи и ботинки снизу
+                Catalog.Tex tex = t.textures().get(i == 0 ? 1 : i == 1 ? 0 : i);
+                Ui.picture(ctx, key + "/" + i, version + ":" + frame, () -> Engine.preview(t, tex, look, frame / 8f),
+                        x + i % 2 * (part + 1), y + i / 2 * (part + 1), part);
+            }
+            return;
+        }
+        Catalog.Tex tex = look.pixels == null ? t.main() : t.canvas();
+        Ui.picture(ctx, key, version + ":" + frame, () -> Engine.preview(t, tex, look, frame / 8f), x, y, size);
     }
 
     private void select(Catalog.Thing t) {
+        if (!t.key().equals(selected)) list.toTop();
         selected = t.key();
-        if (tab == Tab.SHAPE && !hasViews(t)) tab = Tab.COLOR;
+        group = t.group();
         side.toTop();
+        zone = 0;
         if (field.equals("hex")) field = "";
     }
 
-    private void details(DrawContext ctx) {
-        Catalog.Thing t = Catalog.get(selected);
-        if (t == null) return;
+    // ---------- Правая панель ----------
+
+    private void details(DrawContext ctx, Catalog.Thing t) {
         int x = RIGHT;
         int w = W - x - 8;
-        int y = TOP + 4;
         Look look = Config.look(t.key());
-        Ui.round(ctx, x, y, w, H - y - 8, 6, Ui.PANEL);
 
-        // Крупная картинка и манекен
-        Ui.checker(ctx, x + 6, y + 6, 56, 56, 7);
-        picture(ctx, "big", t, look, x + 10, y + 10, 48, true);
-        boolean worn = mannequin.fits(t);
-        if (worn) {
-            Ui.round(ctx, x + 66, y + 22, w - 72, 40, 4, Ui.BACK);
-            int[] a = toScreen(x + 66, y + 22);
-            int[] b = toScreen(x + w - 6, y + 62);
-            outside(ctx, () -> mannequin.render(ctx, t, a[0], a[1], b[0], b[1], this));
-            if (over(x + 66, y + 22, w - 72, 40)) tip = bigModel ? "Вернуть список вещей" : "Показать крупно";
-            hit(x + 66, y + 22, w - 72, 40, () -> bigModel = !bigModel);
+        // Как это выглядит: броня сразу на игроке, остальное крупной картинкой
+        Ui.round(ctx, x, 8, w, 112, 7, Ui.PANEL);
+        boolean fits = mannequin.fits(t);
+        boolean worn = fits && !bigModel && onPlayer(t);
+        for (int i = 0; i < 4; i++) { // мягкий свет под вещью
+            int r = 34 - i * 8;
+            Ui.round(ctx, x + w / 2 - r, 88 - r / 8, r * 2, r / 4 + 2, r / 8 + 1, Color.alpha(Ui.accent(), 0.07f));
         }
-        Ui.small(ctx, Ui.smallCut(t.title(), w - 72), x + 66, y + 7, Ui.TEXT);
-        Ui.small(ctx, look.isDefault() ? "как в игре" : "свой вид", x + 66, y + 15,
-                look.isDefault() ? Ui.MUTED : Ui.accent());
+        if (worn) {
+            player(ctx, t, x + 4, 10, w - 8, 86);
+        } else {
+            picture(ctx, "big", t.key() + System.identityHashCode(look) + look.isDefault(), t, look, x + w / 2 - 30, 22, 60);
+        }
+        if (fits) {
+            button(ctx, "", x + w - 18, 12, 14, false, worn ? "Показать предмет" : "Показать на игроке",
+                    () -> flip(t));
+            int ix = x + w - 13;
+            if (worn) { // предмет в рамке
+                Ui.framed(ctx, ix - 2, 16, 8, 8, 1, Ui.CARD, Ui.TEXT);
+                ctx.fill(ix + 1, 19, ix + 3, 21, Ui.TEXT);
+            } else { // человечек
+                ctx.fill(ix, 15, ix + 3, 18, Ui.TEXT);
+                ctx.fill(ix - 1, 19, ix + 4, 21, Ui.TEXT);
+                ctx.fill(ix, 21, ix + 3, 25, Ui.TEXT);
+            }
+            button(ctx, "+", x + 4, 12, 14, false, bigModel ? "Вернуть список" : "Показать крупно", () -> bigModel = !bigModel);
+        }
+        Ui.center(ctx, Ui.cut(viewTitle(t, look), w - 10), x + w / 2, 98, Ui.TEXT);
+        Ui.smallCenter(ctx, Ui.smallCut(t.title(), w - 10), x + w / 2f, 109, Ui.MUTED);
 
-        // Вкладки
-        y += 67;
-        List<Tab> tabs = new ArrayList<>(List.of(Tab.values()));
-        if (!hasViews(t)) tabs.remove(Tab.SHAPE);
-        int tw = (w - 12) / tabs.size();
-        for (int i = 0; i < tabs.size(); i++) {
-            Tab v = tabs.get(i);
+        Ui.round(ctx, x, 124, w, H - 124 - 30, 7, Ui.PANEL);
+        int tw = (w - 12) / Tab.values().length;
+        for (int i = 0; i < Tab.values().length; i++) {
+            Tab v = Tab.values()[i];
             int tx = x + 6 + i * tw;
             boolean on = v == tab;
-            Ui.smallCenter(ctx, v.title, tx + tw / 2f, y + 3, on || over(tx, y, tw, 13) ? Ui.TEXT : Ui.MUTED);
-            ctx.fill(tx + 1, y + 12, tx + tw - 1, y + 13, on ? Ui.accent() : Ui.LINE);
-            hit(tx, y, tw, 13, () -> tab = v);
+            Ui.smallCenter(ctx, v.title, tx + tw / 2f, 129, on || over(tx, 126, tw, 12) ? Ui.TEXT : Ui.MUTED);
+            ctx.fill(tx + 1, 138, tx + tw - 1, 139, on ? Ui.accent() : Ui.LINE);
+            hit(tx, 126, tw, 13, () -> {
+                tab = v;
+                side.toTop();
+            });
         }
-        y += 17;
         switch (tab) {
-            case COLOR -> colors(ctx, t, look, x + 6, y, w - 12);
-            case PATTERN -> patterns(ctx, t, look, x + 6, y, w - 12);
-            case SHAPE -> views(ctx, t, look, x + 6, y, w - 8);
-            case MORE -> more(ctx, t, look, x + 6, y, w - 12);
+            case COLOR -> colors(ctx, t, look, x + 6, 143, w - 12);
+            case PATTERN -> patterns(ctx, t, look, x + 6, 142, w - 12);
+            case MORE -> more(ctx, t, look, x + 6, 143, w - 12);
         }
 
-        int by = H - 30;
-        int bw = (w - 20) / 3;
-        button(ctx, "Сброс", x + 6, by, bw, false, "Вернуть вид игры", () -> change(t, new Look()));
-        button(ctx, "Всем", x + 10 + bw, by, bw, false, "Такой же цвет и узор всему разделу «"
-                + t.group().title + "»", () -> paintGroup(t));
-        if (!t.colorOnly()) {
-            button(ctx, "Студия", x + 14 + bw * 2, by, bw, true, "Нарисовать самому", () -> openStudio(t));
-        }
+        int bw = (w - 4) / 2;
+        button(ctx, "Сбросить", x, H - 24, bw, false, "Вернуть вид игры", () -> change(t, new Look()));
+        button(ctx, "Сохранить", x + bw + 4, H - 24, bw, modelsDirty,
+                modelsDirty ? "Обновит ресурсы: вещь в руке станет новой формы" : "Запомнить всё, что выбрано", this::save);
+    }
+
+    private static final Set<Catalog.Group> FLIPPED = new HashSet<>(); // где вид справа сменили на другой
+
+    // Броню и блеск понятнее видно на игроке, а мечи и предметы крупной картинкой
+    private static boolean onPlayer(Catalog.Thing t) {
+        return (t.group() == Catalog.Group.ARMOR || t.glint()) != FLIPPED.contains(t.group());
+    }
+
+    private void flip(Catalog.Thing t) {
+        if (!FLIPPED.remove(t.group())) FLIPPED.add(t.group());
+        bigModel = false;
+        mannequin.turn = 0;
+    }
+
+    private String viewTitle(Catalog.Thing t, Look look) {
+        findViews(t);
+        return views.stream().filter(v -> v.on(look)).map(View::title).findFirst().orElse("Свой вид");
+    }
+
+    private static String zoneTitle(Catalog.Thing t, int zone) {
+        boolean weapon = t.group() == Catalog.Group.WEAPONS;
+        return switch (zone) {
+            case 0 -> t.shapes() == Shapes.Kind.SWORD ? "Лезвие" : "Основа";
+            case 1 -> weapon ? "Рукоять" : "Детали";
+            default -> "Тени";
+        };
     }
 
     private void colors(DrawContext ctx, Catalog.Thing t, Look look, int x, int y, int w) {
-        int columns = 5;
-        int cw = (w - 3 * (columns - 1)) / columns;
-        for (int i = -1; i <= Palette.ALL.length; i++) {
-            int cell = i + 1;
-            int cx = x + cell % columns * (cw + 3);
-            int cy = y + cell / columns * 16;
-            int id = i == Palette.ALL.length ? Look.CUSTOM : i;
-            boolean on = look.palette == id;
-            boolean over = over(cx, cy, cw, 13);
-            Ui.round(ctx, cx, cy, cw, 13, 3, on ? Ui.accent() : over ? Ui.MUTED : Ui.LINE);
-            if (id == Look.NONE) {
-                ctx.fill(cx + 1, cy + 1, cx + cw - 1, cy + 12, Ui.CARD);
-                ctx.fill(cx + 6, cy + 6, cx + cw - 6, cy + 7, Ui.MUTED);
-            } else {
-                Palette p = id == Look.CUSTOM ? Palette.from(0xFF000000 | look.color) : Palette.ALL[i];
-                Ui.strip(ctx, p, cx + 1, cy + 1, cw - 2, 11);
-                if (id == Look.CUSTOM) Ui.smallCenter(ctx, "свой", cx + cw / 2f, cy + 4, 0xFFFFFFFF);
-            }
-            if (over) tip = id == Look.NONE ? "Цвета игры" : id == Look.CUSTOM ? "Свой цвет" : Palette.ALL[i].name();
-            hit(cx, cy, cw, 13, () -> edit(t, l -> l.palette = id));
+        int[] zones = t.colorOnly() ? null : Engine.zones(t, look);
+        int count = zones == null ? 1 : 3;
+        if (zone >= count) zone = 0;
+        int[] now = new int[count];
+        for (int i = 0; i < count; i++) {
+            int chosen = i == 0 ? look.palette == Look.CUSTOM ? look.color : -1 : i == 1 ? look.detail : look.shade;
+            int worn = t.colorOnly() ? World.color(look) : zones[i];
+            now[i] = chosen >= 0 ? chosen : worn < 0 ? look.color : worn;
         }
-        y += 66;
-        if (look.palette != Look.CUSTOM) return;
-        float[] c = Color.toHsv(look.color);
-        hsvBar(ctx, x, y, w, 0, c, v -> live(t, l -> l.color = Color.hsv(v, Math.max(0.02f, c[1]), Math.max(0.05f, c[2])) & 0xFFFFFF));
-        hsvBar(ctx, x, y + 10, w, 1, c, v -> live(t, l -> l.color = Color.hsv(c[0], Math.max(0.02f, v), Math.max(0.05f, c[2])) & 0xFFFFFF));
-        hsvBar(ctx, x, y + 20, w, 2, c, v -> live(t, l -> l.color = Color.hsv(c[0], c[1], Math.max(0.05f, v)) & 0xFFFFFF));
+        if (count > 1) {
+            int cw = (w - 4) / 3;
+            for (int i = 0; i < 3; i++) {
+                int id = i;
+                int cx = x + i * (cw + 2);
+                boolean on = i == zone;
+                Ui.round(ctx, cx, y, cw, 13, 4, on ? Ui.HOVER : over(cx, y, cw, 13) ? Ui.CARD : Ui.PANEL);
+                Ui.smallCenter(ctx, zoneTitle(t, i), cx + cw / 2f, y + 2, on ? Ui.TEXT : Ui.MUTED);
+                Ui.round(ctx, cx + 5, y + 10, cw - 10, 2, 1, 0xFF000000 | now[i]);
+                hit(cx, y, cw, 13, () -> {
+                    zone = id;
+                    if (field.equals("hex")) field = "";
+                });
+            }
+        }
+        y += count > 1 ? 16 : 2;
+
+        // Серый цвет не помнит оттенка, а чёрный и насыщенности: берём их из прошлого движения
+        float[] c = Color.toHsv(now[zone]);
+        if (picked == now[zone] && pickedHsv != null) c = pickedHsv;
+        float[] hsv = c;
+        int high = count > 1 ? 36 : 46;
+        int up = y;
+        int steps = 27;
+        for (int i = 0; i < steps; i++) {
+            int top = Color.hsv(hsv[0], i / (steps - 1f), 1);
+            ctx.fillGradient(x + w * i / steps, y, x + w * (i + 1) / steps, y + high, top, 0xFF000000);
+        }
+        int px = x + Math.round(hsv[1] * (w - 1));
+        int py = y + Math.round((1 - hsv[2]) * (high - 1));
+        Ui.round(ctx, px - 3, py - 3, 7, 7, 3, 0xFFFFFFFF);
+        Ui.round(ctx, px - 2, py - 2, 5, 5, 2, 0xFF000000 | now[zone]);
+        hold(x, y, w, high, (b, mxx, myy) -> pick(t, hsv[0], part(mxx, x, w), 1 - part(myy, up, high)));
+        y += high + 4;
+        for (int i = 0; i < 32; i++) {
+            ctx.fill(x + w * i / 32, y, x + w * (i + 1) / 32, y + 4, Color.hsv((i + 0.5f) / 32, 0.9f, 1));
+        }
+        int at = x + Math.round((w - 6) * hsv[0]);
+        Ui.round(ctx, at - 1, y - 2, 8, 8, 4, 0xFFFFFFFF);
+        Ui.round(ctx, at, y - 1, 6, 6, 3, Color.hsv(hsv[0], 0.9f, 1));
+        hold(x, y - 2, w, 8, (b, mxx, myy) -> pick(t, Math.min(0.999f, part(mxx, x + 3, w - 6)),
+                Math.max(0.05f, hsv[1]), Math.max(0.05f, hsv[2])));
+        y += 8;
+
         boolean typing = field.equals("hex");
-        String text = typing ? typed + (blink() ? "_" : "") : Color.hex(look.color);
-        Ui.small(ctx, text, x + w - 36, y - 1 + 31, typing ? Ui.TEXT : Ui.MUTED);
-        hit(x + w - 40, y + 28, 40, 10, () -> focus("hex", ""));
+        Ui.framed(ctx, x, y, w, 13, 4, Ui.CARD, typing ? Ui.accent() : Ui.CARD);
+        Ui.round(ctx, x + 4, y + 3, 7, 7, 3, 0xFF000000 | now[zone]);
+        Ui.small(ctx, typing ? typed + (blink() ? "_" : "") : Color.hex(now[zone]).substring(1), x + 15, y + 4, Ui.TEXT);
+        Ui.small(ctx, "HEX", x + w - 5 - Ui.smallWidth("HEX"), y + 4, Ui.DIM);
+        if (over(x, y, w, 13)) tip = "Нажми и впиши цвет, например FF5722";
+        hit(x, y, w, 13, () -> focus("hex", ""));
+        y += 16;
+
+        // Броня в игре не умеет быть полупрозрачной
+        if (!t.group().items() && t.group() != Catalog.Group.WEAPONS) return;
+        String text = "Прозрачность " + look.clear + "%";
+        Ui.small(ctx, text, x, y + 1, Ui.MUTED);
+        int sx = x + Ui.smallWidth("Прозрачность 00%") + 4;
+        int sw = x + w - sx;
+        float clear = look.clear / (float) Look.MAX_CLEAR;
+        Ui.round(ctx, sx, y + 3, sw, 2, 1, Ui.LINE);
+        Ui.round(ctx, sx + Math.round((sw - 6) * clear), y + 1, 6, 6, 3, Ui.TEXT);
+        hold(sx, y - 1, sw, 10, (b, mxx, myy) -> live(t, l -> l.clear = Math.round(part(mxx, sx + 3, sw - 6) * Look.MAX_CLEAR)));
+    }
+
+    private int picked = -1;
+    private float[] pickedHsv;
+
+    private void pick(Catalog.Thing t, float hue, float saturation, float value) {
+        int color = Color.hsv(hue, saturation, value) & 0xFFFFFF;
+        picked = color;
+        pickedHsv = new float[]{hue, saturation, value};
+        live(t, l -> paint(l, color));
+    }
+
+    /** Ставит цвет выбранной зоне. */
+    private static void paint(Look look, int color) {
+        if (zone == 1) {
+            look.detail = color;
+        } else if (zone == 2) {
+            look.shade = color;
+        } else {
+            look.palette = Look.CUSTOM;
+            look.color = color;
+        }
     }
 
     interface Value {
@@ -468,7 +716,7 @@ final class MenuScreen extends Screen {
         for (int i = 0; i < list.size(); i++) {
             Look.Pattern p = list.get(i);
             int cx = x + i % columns * (cw + 3);
-            int cy = y + i / columns * 34;
+            int cy = y + i / columns * 32;
             Look sample = look.copy();
             sample.pattern = p;
             tile(ctx, "pattern/" + p, version(t, look), t, sample, cx, cy, cw, p.title, look.pattern == p,
@@ -476,22 +724,56 @@ final class MenuScreen extends Screen {
         }
     }
 
-    /** Один вариант вида: картинка из пака, вшитый рисунок или форма мода. */
-    private record View(String title, String art, int shape, String id) {
-        boolean on(Look look) {
-            return look.pixels == null && look.shape == shape && java.util.Objects.equals(look.art, art);
+    private enum Kind { GAME, COLOR, DRAW, READY }
+
+    /** Одна карточка: вид игры, свой цвет, свой рисунок или готовый вариант. */
+    private record View(String title, Kind kind, String id, String art, int shape, int palette, Look.Pattern pattern) {
+        static View special(String title, Kind kind) {
+            return new View(title, kind, kind.name(), null, 0, Look.NONE, Look.Pattern.PLAIN);
         }
 
+        static View art(String title, String source) {
+            return new View(title, Kind.READY, source, source, 0, Look.NONE, Look.Pattern.PLAIN);
+        }
+
+        /** Карточка меняется вместе с нынешним видом вещи. */
+        boolean follows() {
+            return kind == Kind.COLOR || kind == Kind.DRAW;
+        }
+
+        boolean on(Look look) {
+            boolean own = look.palette == Look.CUSTOM || look.detail >= 0 || look.shade >= 0;
+            if (kind == Kind.COLOR) return own;
+            if (kind == Kind.DRAW) return look.pixels != null;
+            return !own && look.pixels == null && look.shape == shape && java.util.Objects.equals(look.art, art)
+                    && look.palette == palette && look.pattern == pattern;
+        }
+
+        /** Прозрачность, размер и скорость остаются прежними, остальное как на карточке. */
         void to(Look look) {
+            if (kind == Kind.COLOR) {
+                look.palette = Look.CUSTOM;
+                return;
+            }
             look.art = art;
             look.shape = shape;
+            look.palette = palette;
+            look.pattern = pattern;
             look.pixels = null;
+            look.detail = Look.NO_COLOR;
+            look.shade = Look.NO_COLOR;
+            look.hue = 0;
+            look.saturation = 100;
+            look.light = 100;
+            look.strength = 100;
         }
-    }
 
-    // У неба нет картинки игры, но его можно взять из пака
-    private static boolean hasViews(Catalog.Thing t) {
-        return !t.colorOnly() || isSky(t);
+        Look sample(Look now) {
+            Look look = follows() ? now.copy() : new Look();
+            if (kind != Kind.DRAW) to(look);
+            look.clear = 0;
+            return look;
+        }
     }
 
     private static boolean isSky(Catalog.Thing t) {
@@ -514,106 +796,68 @@ final class MenuScreen extends Screen {
 
     private String viewsFor = "";
     private final List<View> views = new ArrayList<>();
-    private final Map<Integer, String> headers = new TreeMap<>(); // заголовок перед видом с этим номером
+    private static final int[] BRIGHT = {0, 1, 2, 5, 8, 6}; // палитры, с которыми показываем формы и узоры
 
     private void findViews(Catalog.Thing t) {
         if (viewsFor.equals(t.key())) return;
         viewsFor = t.key();
         views.clear();
-        headers.clear();
-        views.add(new View("Как в игре", null, 0, ""));
-        if (t.colorOnly()) {
-            section("Из паков", Packs.skies().stream()
-                    .map(p -> new View(p.title(), p.source(), 0, "")).toList());
-            return;
+        views.add(View.special("Обычный", Kind.GAME));
+        views.add(View.special("Свой цвет", Kind.COLOR));
+        List<View> ready = new ArrayList<>();
+        if (isSky(t)) Packs.skies().forEach(p -> ready.add(View.art(p.title(), p.source())));
+        if (!t.colorOnly()) {
+            views.add(View.special("Свой рисунок", Kind.DRAW));
+            for (Packs.Pack p : Packs.all()) {
+                boolean solid = Models.solid(p.source(), t);
+                if (!solid && Packs.find(p.source(), t, t.main()) == null) continue;
+                ready.add(View.art(solid ? "3D " + p.title() : p.title(), p.source()));
+            }
+            for (Packs.Art a : Packs.arts(t)) ready.add(View.art(a.title(), a.source()));
         }
-        List<View> packs = new ArrayList<>();
-        for (Packs.Pack p : Packs.all()) {
-            boolean solid = Models.solid(p.source(), t);
-            if (!solid && Packs.find(p.source(), t, t.main()) == null) continue;
-            packs.add(new View(solid ? "3D " + p.title() : p.title(), p.source(), 0, p.source()));
-        }
-        List<View> arts = new ArrayList<>();
-        for (Packs.Art a : Packs.arts(t)) arts.add(new View(a.title(), a.source(), 0, a.source()));
-        List<View> shapes = new ArrayList<>();
         String[] names = Shapes.names(t.shapes());
-        for (int i = 1; i < names.length; i++) shapes.add(new View(names[i], null, i, "s/" + t.shapes() + "/" + i));
-
-        List<View> best = new ArrayList<>();
-        for (List<View> part : List.of(packs, arts, shapes)) {
-            part.stream().filter(v -> Config.FAVORITES.contains(v.id())).forEach(best::add);
-            part.removeIf(v -> Config.FAVORITES.contains(v.id()));
+        for (int i = 1; i < names.length; i++) {
+            ready.add(new View(names[i], Kind.READY, "s/" + t.shapes() + "/" + i, null, i, Look.NONE, Look.Pattern.PLAIN));
         }
-        section("Избранное", best);
-        section("Из паков", packs);
-        section("Рисунки", arts);
-        section("Формы", shapes);
+        for (int i = 0; i < Palette.ALL.length; i++) ready.add(colored("p", "", 0, i, Look.Pattern.PLAIN));
+        // Прицелу хватает формы и цвета, а броня с рисунком уже раскрашена
+        if (t.shapes() != Shapes.Kind.CROSSHAIR && t.shapes() != Shapes.Kind.ARMOR) {
+            for (int i = 1; i < names.length; i++) {
+                for (int p : BRIGHT) ready.add(colored("s/" + t.shapes() + "/" + i, names[i] + " ", i, p, Look.Pattern.PLAIN));
+            }
+        }
+        for (Look.Pattern pattern : Look.Pattern.values()) {
+            if (pattern == Look.Pattern.PLAIN || t.key().equals(Catalog.WATER)) continue;
+            if (t.colorOnly() && pattern != Look.Pattern.FLOW && pattern != Look.Pattern.RAINBOW) continue;
+            if (pattern == Look.Pattern.RAINBOW) {
+                ready.add(new View(pattern.title, Kind.READY, "m/" + pattern, null, 0, Look.NONE, pattern));
+                continue;
+            }
+            for (int p : BRIGHT) ready.add(colored("m/" + pattern, pattern.title + " ", 0, p, pattern));
+        }
+        ready.stream().filter(v -> Config.FAVORITES.contains(v.id())).forEach(views::add);
+        ready.stream().filter(v -> !Config.FAVORITES.contains(v.id())).forEach(views::add);
     }
 
-    private void section(String title, List<View> part) {
-        if (part.isEmpty()) return;
-        headers.put(views.size(), title);
-        views.addAll(part);
+    private static View colored(String id, String before, int shape, int palette, Look.Pattern pattern) {
+        String name = Palette.ALL[palette].name();
+        String title = before.isEmpty() ? name : before + name.toLowerCase(Locale.ROOT);
+        return new View(title, Kind.READY, id + "/" + palette, null, shape, palette, pattern);
+    }
+
+    /** Варианты с учётом поиска. Если нашлись только вещи, показываем все варианты. */
+    private List<View> visible() {
+        if (search.isBlank()) return views;
+        String wanted = search.toLowerCase(Locale.ROOT).strip();
+        List<View> fit = views.stream().filter(v -> v.title().toLowerCase(Locale.ROOT).contains(wanted)).toList();
+        return fit.isEmpty() && !found().isEmpty() ? views : fit;
     }
 
     private void favorite(View view) {
-        if (view.id().isEmpty()) return;
+        if (view.kind() != Kind.READY) return;
         if (!Config.FAVORITES.remove(view.id())) Config.FAVORITES.add(view.id());
         viewsFor = "";
         click();
-    }
-
-    private void views(DrawContext ctx, Catalog.Thing t, Look look, int x, int y, int w) {
-        findViews(t);
-        int columns = 4;
-        int cw = (w - 4 - 3 * (columns - 1)) / columns;
-        int h = H - 36 - y;
-        // Сначала считаем места, потом рисуем: так известна высота списка
-        int[][] places = new int[views.size()][];
-        Map<Integer, String> titles = new TreeMap<>();
-        int cy = 0;
-        int column = 0;
-        for (int i = 0; i < places.length; i++) {
-            if (headers.containsKey(i)) {
-                if (column > 0) cy += 34;
-                titles.put(cy, headers.get(i));
-                cy += 10;
-                column = 0;
-            } else if (column == columns) {
-                cy += 34;
-                column = 0;
-            }
-            places[i] = new int[]{column * (cw + 3), cy};
-            column++;
-        }
-        beginList(ctx, side, x, y, w, h, cy + 31);
-        titles.forEach((at, title) -> Ui.small(ctx, title, x, y + at + 1 - side.shift(), Ui.MUTED));
-        for (int i = 0; i < places.length; i++) {
-            View view = views.get(i);
-            int ty = y + places[i][1] - side.shift();
-            if (ty > y + h || ty + 31 < y) continue;
-            Look sample = look.copy();
-            view.to(sample);
-            int tx = x + places[i][0];
-            String id = view.id().isEmpty() ? "game" : view.id();
-            tile(ctx, "view/" + id, version(t, look), t, sample, tx, ty, cw, view.title(), view.on(look),
-                    () -> edit(t, view::to));
-            if (Config.FAVORITES.contains(view.id())) Ui.round(ctx, tx + cw - 6, ty + 3, 3, 3, 1, Ui.accent());
-            add(tx, ty, cw, 31, false, (button, px, py) -> {
-                if (button == 1) {
-                    favorite(view);
-                } else if (button == 0) {
-                    click();
-                    edit(t, view::to);
-                }
-            });
-        }
-        boolean noSky = t.colorOnly() && views.size() == 1;
-        Ui.small(ctx, t.colorOnly() ? noSky ? "В твоих паках" : "Палитра слегка" : "Правый клик:",
-                x + cw + 9, y + 8 - side.shift(), Ui.MUTED);
-        Ui.small(ctx, t.colorOnly() ? noSky ? "нет своего неба" : "красит картинку" : "в избранное",
-                x + cw + 9, y + 17 - side.shift(), Ui.MUTED);
-        endList(ctx, side);
     }
 
     // Плитка с образцом и подписью
@@ -640,7 +884,17 @@ final class MenuScreen extends Screen {
         return t.key() + System.identityHashCode(look) + ":";
     }
 
-    private void more(DrawContext ctx, Catalog.Thing t, Look look, int x, int y, int w) {
+    private void more(DrawContext ctx, Catalog.Thing t, Look look, int x, int y0, int w) {
+        int h = H - 34 - y0;
+        beginList(ctx, side, x, y0, w + 4, h, moreHeight);
+        int y = y0 - side.shift();
+        moreHeight = settings(ctx, t, look, x, y, w - 2) - y;
+        endList(ctx, side);
+    }
+
+    private int moreHeight; // высота настроек в прошлом кадре
+
+    private int settings(DrawContext ctx, Catalog.Thing t, Look look, int x, int y, int w) {
         // Небо, вода и контур не имеют своей картинки: без выбранного цвета подкручивать нечего
         if (t.colorOnly() && look.colors() == null && look.pattern != Look.Pattern.RAINBOW) {
             if (look.art != null) {
@@ -649,7 +903,7 @@ final class MenuScreen extends Screen {
                 Ui.small(ctx, "Сначала выбери цвет", x, y + 4, Ui.MUTED);
                 Ui.small(ctx, "во вкладке «Цвет».", x, y + 13, Ui.MUTED);
             }
-            return;
+            return y + 22;
         }
         if (look.colors() != null || look.pattern != Look.Pattern.PLAIN) {
             if (!t.colorOnly()) {
@@ -675,7 +929,11 @@ final class MenuScreen extends Screen {
             if (on) ctx.fill(x + 3, y + 4, x + 6, y + 7, Ui.on(Ui.accent()));
             Ui.small(ctx, "Рукоять как в игре", x + 13, y + 3, Ui.TEXT);
             hit(x, y, w, 11, () -> edit(t, l -> l.keepHandle = !on));
+            y += 15;
         }
+        button(ctx, "На весь раздел", x, y, w, false, "Такие же цвета и узор всему разделу «" + t.group().title + "»",
+                () -> paintGroup(t));
+        return y + 17;
     }
 
     interface Number {
@@ -729,7 +987,7 @@ final class MenuScreen extends Screen {
 
     // Нужно ли после такой правки пересобрать модели: сменился контур, а не только цвет
     private static boolean reshaped(Catalog.Thing t, Look old, Look look) {
-        boolean bakes = t.group() == Catalog.Group.WEAPONS || t.group() == Catalog.Group.STUFF;
+        boolean bakes = t.group() == Catalog.Group.WEAPONS || t.group().items();
         boolean art = !java.util.Objects.equals(old.art, look.art);
         boolean contour = old.shape != look.shape || old.pixels != look.pixels || old.trim != look.trim || art;
         return bakes && contour || art && t.group() == Catalog.Group.INTERFACE;
@@ -764,9 +1022,13 @@ final class MenuScreen extends Screen {
         Engine.applyAll();
     }
 
-    private void rebuildModels() {
-        modelsDirty = false;
+    private void save() {
         Config.save();
+        if (!modelsDirty) {
+            say("Сохранено");
+            return;
+        }
+        modelsDirty = false;
         if (PackWriter.write() < 0) {
             say("Не получилось записать файлы");
             return;
@@ -820,7 +1082,7 @@ final class MenuScreen extends Screen {
         beginList(ctx, list, x0, y, w, h, first + rows * 24 - 4);
         int top = y - list.shift();
         if (!others.isEmpty()) {
-            Ui.small(ctx, "Мои файлы и паки: заиграют после «Обновить форму»", x0, top + 1, Ui.MUTED);
+            Ui.small(ctx, "Мои файлы и паки: заиграют после «Сохранить»", x0, top + 1, Ui.MUTED);
             for (int i = 0; i < others.size(); i++) {
                 Sounds.Other o = others.get(i);
                 soundTile(ctx, o.title(), x0 + i % columns * (bw + 4), top + 12 + i / columns * 24, bw, o.source().equals(now), () -> {
@@ -864,7 +1126,7 @@ final class MenuScreen extends Screen {
 
     // ---------- Паки ----------
 
-    private static final String[] SHOWN = {"netherite_sword", "diamond_sword", "netherite_axe", "ender_pearl",
+    private static final String[] SHOWN = {"netherite_sword", "diamond_sword", "netherite_pickaxe", "ender_pearl",
             "golden_apple", "totem_of_undying"};
 
     private void packs(DrawContext ctx) {
@@ -949,7 +1211,7 @@ final class MenuScreen extends Screen {
         }
         modelsDirty = true;
         Engine.applyAll();
-        say("Надето вещей: " + count + ". Теперь нажми «Обновить форму»");
+        say("Надето вещей: " + count + ". Теперь нажми «Сохранить»");
     }
 
     private void addPack(Path file) {
@@ -972,7 +1234,7 @@ final class MenuScreen extends Screen {
 
     private void builds(DrawContext ctx) {
         int x0 = LEFT + 6;
-        int y = TOP + 4;
+        int y = TOP + 10;
         int w = W - x0 - 8;
         Ui.small(ctx, "Готовые наборы", x0, y, Ui.MUTED);
         button(ctx, "Для боя", W - 8 - 60 - 54, y - 6, 50, true,
@@ -1060,7 +1322,7 @@ final class MenuScreen extends Screen {
         }
         modelsDirty = true;
         Engine.applyAll();
-        say(on ? "Готово. Теперь нажми «Обновить форму»" : "Обычный размер. Нажми «Обновить форму»");
+        say(on ? "Готово. Теперь нажми «Сохранить»" : "Обычный размер. Нажми «Сохранить»");
     }
 
     private void pasteBuild() {
@@ -1087,8 +1349,12 @@ final class MenuScreen extends Screen {
 
     private void openStudio(Catalog.Thing t) {
         Studio opened = Studio.open(t);
-        if (opened == null) say("Картинка этой вещи не нашлась");
-        else studio = opened;
+        if (opened == null) {
+            say("Картинка этой вещи не нашлась");
+            return;
+        }
+        studio = opened;
+        if (t.group() == Catalog.Group.ARMOR) say("Это выкройка брони, как у скина. Лицо и грудь слева");
     }
 
     /** Студия закончила: pixels == null, если рисунок не сохраняют. */
@@ -1292,7 +1558,7 @@ final class MenuScreen extends Screen {
         if (field.equals("hex")) {
             int color = Color.parse(typed);
             Catalog.Thing t = Catalog.get(selected);
-            if (color >= 0 && t != null) edit(t, l -> l.color = color);
+            if (color >= 0 && t != null) edit(t, l -> paint(l, color));
         } else if (field.startsWith("build:")) {
             rename(field.substring(6), typed.strip());
         }
@@ -1341,9 +1607,12 @@ final class MenuScreen extends Screen {
     public boolean mouseScrolled(double mouseX, double mouseY, double sideways, double amount) {
         if (studio != null) studio.scroll(amount);
         else {
-            int[] a = side.area;
-            boolean right = tab == Tab.SHAPE && mx >= a[0] && my >= a[1] && mx < a[2] && my < a[3];
-            (right ? side : list).goal -= (float) amount * 30;
+            Scroll at = list;
+            for (Scroll scroll : new Scroll[]{side, menu}) {
+                int[] a = scroll.area;
+                if (mx >= a[0] && my >= a[1] && mx < a[2] && my < a[3]) at = scroll;
+            }
+            at.goal -= (float) amount * 30;
         }
         return true;
     }
@@ -1362,7 +1631,11 @@ final class MenuScreen extends Screen {
             if (key == GLFW.GLFW_KEY_ESCAPE) {
                 field = "";
                 if (isSearch) search = "";
-            } else if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) finishTyping();
+            } else if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
+                finishTyping();
+                List<Catalog.Thing> found = isSearch && group != Catalog.Group.PACKS ? found() : List.of();
+                if (!found.isEmpty() && !found.contains(Catalog.get(selected))) select(found.get(0));
+            }
             else if (key == GLFW.GLFW_KEY_BACKSPACE && isSearch && !search.isEmpty()) {
                 search = search.substring(0, search.length() - 1);
             } else if (key == GLFW.GLFW_KEY_BACKSPACE && !isSearch && !typed.isEmpty()) {
@@ -1411,7 +1684,7 @@ final class MenuScreen extends Screen {
         }
         if (studio == null) {
             Catalog.Thing t = Catalog.get(selected);
-            if (t == null || t.colorOnly() || Catalog.of(group).isEmpty()) return;
+            if (t.colorOnly() || Catalog.of(group).isEmpty()) return;
             openStudio(t);
         }
         if (studio != null) say(studio.importImage(paths.get(0)) ? "Картинка добавлена новым слоем" : "Это не картинка или слоёв уже 6");

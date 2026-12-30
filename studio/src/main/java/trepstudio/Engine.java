@@ -49,6 +49,7 @@ final class Engine {
         if (now == null) return;
         if (now != witness) {
             witness = now;
+            Config.LOOKS.keySet().removeIf(key -> Catalog.get(key) == null); // таких вещей в моде больше нет
             BASES.clear();
             BROKEN.clear();
             CHANGED.clear();
@@ -63,7 +64,7 @@ final class Engine {
         ticks++;
         for (Map.Entry<String, Look> e : Config.LOOKS.entrySet()) {
             Catalog.Thing thing = Catalog.get(e.getKey());
-            if (thing == null || thing.colorOnly()) continue;
+            if (thing == null || thing.colorOnly() || thing.glint() && !Config.glint) continue;
             int pace = e.getValue().moving() ? pace(thing, e.getValue()) : 0;
             if (pace > 0 && ticks % pace == 0 || animated(thing, e.getValue())) paint(thing, e.getValue());
         }
@@ -105,12 +106,18 @@ final class Engine {
             World.changed();
             return;
         }
-        Look look = Config.look(thing.key());
+        Look look = thing.glint() && !Config.glint ? NO_GLINT : Config.look(thing.key());
         boolean own = Config.enabled && !look.isDefault();
         if (!own && !CHANGED.contains(thing.key())) return;
         paint(thing, own ? look : new Look());
         if (own) CHANGED.add(thing.key());
         else CHANGED.remove(thing.key());
+    }
+
+    private static final Look NO_GLINT = new Look();
+
+    static {
+        NO_GLINT.light = 0; // блеск складывается с картинкой, поэтому чёрного не видно
     }
 
     private static void paint(Catalog.Thing thing, Look look) {
@@ -162,6 +169,9 @@ final class Engine {
                 from = colored ? shape : Painter.like(shape, from);
             }
         }
+        if (thing.shapes() == Shapes.Kind.ARMOR && look.pixels == null && look.art == null && look.shape > 0) {
+            from = ArmorArt.paint(from, image.w(), image.h(), tex, look.shape);
+        }
         from = Pixels.trim(from, image.w(), image.h(), frame, thing.trim(), look.trim);
         Look use = look;
         if (look.keepHandle && thing.group() != Catalog.Group.WEAPONS) { // деревянная рукоять бывает лишь у оружия
@@ -171,9 +181,15 @@ final class Engine {
         return Painter.paint(from, image.w(), image.h(), frame, use, time);
     }
 
+    // Рисунок другой формы сделан для прежней картинки, например для значка нагрудника
+    private static boolean fits(Look look, Image base) {
+        boolean wide = base.w() > base.h();
+        return base.w() == look.pixelW && base.h() == look.pixelH || wide == look.pixelW > look.pixelH;
+    }
+
     /** Откуда брать пиксели: рисунок из Студии, чужой рисунок или картинка игры. */
     static Image source(Catalog.Thing thing, Catalog.Tex tex, Look look, Image base) {
-        if (look.pixels != null && tex.equals(thing.main())) return new Image(look.pixels, look.pixelW, look.pixelH);
+        if (look.pixels != null && tex.equals(thing.canvas()) && fits(look, base)) return new Image(look.pixels, look.pixelW, look.pixelH);
         Image art = look.art == null ? null : Packs.find(look.art, thing, tex);
         return art == null ? base : art;
     }
@@ -207,16 +223,36 @@ final class Engine {
 
     /** Картинка для меню: один кадр главной текстуры. Большие сначала уменьшает. */
     static Image preview(Catalog.Thing thing, Look look, float time) {
-        return picture(thing, look, time, SMALL);
+        return picture(thing, thing.main(), look, time, SMALL);
+    }
+
+    /** Одна из текстур вещи, например шлем из набора брони. */
+    static Image preview(Catalog.Thing thing, Catalog.Tex tex, Look look, float time) {
+        return picture(thing, tex, look, time, SMALL);
+    }
+
+    private static final Map<String, int[]> ZONES = new HashMap<>();
+
+    /** Нынешние цвета вещи: основа, детали, тени. null, если картинки нет. */
+    static int[] zones(Catalog.Thing thing, Look look) {
+        String key = thing.key() + System.identityHashCode(look);
+        if (!ZONES.containsKey(key)) {
+            ZONES.clear();
+            Look solid = look.copy();
+            solid.clear = 0;
+            Image image = preview(thing, solid, 0);
+            ZONES.put(key, image == null ? null
+                    : Painter.zones(image.pixels(), image.w(), image.h(), thing.group() == Catalog.Group.WEAPONS));
+        }
+        return ZONES.get(key);
     }
 
     /** То же самое в полном размере, для Студии. */
     static Image full(Catalog.Thing thing, Look look) {
-        return picture(thing, look, 0, Integer.MAX_VALUE);
+        return picture(thing, thing.canvas(), look, 0, Integer.MAX_VALUE);
     }
 
-    private static Image picture(Catalog.Thing thing, Look look, float time, int max) {
-        Catalog.Tex tex = thing.main();
+    private static Image picture(Catalog.Thing thing, Catalog.Tex tex, Look look, float time, int max) {
         Image base = base(tex);
         Image image = base == null ? null : source(thing, tex, look, base);
         if (image == null) return null;

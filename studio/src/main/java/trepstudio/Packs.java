@@ -169,16 +169,14 @@ final class Packs {
     }
 
     private static String kind(String key) {
-        for (String tool : new String[]{"sword", "pickaxe", "shovel"}) if (key.endsWith("_" + tool)) return tool;
-        if (key.endsWith("_axe") || key.equals("mace")) return "axe";
+        for (String tool : new String[]{"sword", "pickaxe"}) if (key.endsWith("_" + tool)) return tool;
         return switch (key) {
-            case "bow" -> "bow";
             case "totem_of_undying" -> "totem";
             case "ender_pearl", "ender_eye", "snowball" -> "orb";
             case "experience_bottle" -> "bottle";
             case "end_crystal" -> "crystal";
-            case "diamond", "emerald" -> "gem";
-            case "netherite_ingot", "gold_ingot" -> "ingot";
+            case "diamond" -> "gem";
+            case "netherite_ingot" -> "ingot";
             default -> "";
         };
     }

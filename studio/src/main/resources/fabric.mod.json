@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "trepstudio",
-  "version": "1.10.5",
+  "version": "1.11.0",
   "name": "TrepStudio",
   "description": "Вид вещей, паки и редактор. Авторы чужих рисунков: trepstudio/CREDITS.md внутри мода.",
   "environment": "client",

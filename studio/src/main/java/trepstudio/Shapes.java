@@ -5,7 +5,7 @@ package trepstudio;
  * s идёт вдоль клинка от рукояти к острию, d поперёк него.
  */
 final class Shapes {
-    enum Kind { NONE, SWORD, AXE, ORB, TOTEM, CROSSHAIR }
+    enum Kind { NONE, SWORD, ORB, TOTEM, CROSSHAIR, ARMOR }
 
     private static final int SIZE = 16;
     private static final int[] METAL = {0xFF1B1E26, 0xFF4A5160, 0xFF858E9F, 0xFFC3CAD6, 0xFFFFFFFF};
@@ -13,7 +13,6 @@ final class Shapes {
 
     private static final String[] SWORDS = {"Как в игре", "Катана", "Пламя", "Осколок", "Двуручник", "Рапира",
             "Ятаган", "Пила", "Лист", "Молния"};
-    private static final String[] AXES = {"Как в игре", "Секира", "Двойной", "Клык", "Молот", "Коса"};
     private static final String[] ORBS = {"Как в игре", "Планета", "Глаз", "Месяц", "Снежинка"};
     private static final String[] TOTEMS = {"Как в игре", "Сердце", "Череп", "Кристалл", "Звезда"};
     private static final String[] CROSSHAIRS = {"Как в игре", "Точка", "Плюс", "Уголки", "Круг", "Галка", "Скобки"};
@@ -21,10 +20,10 @@ final class Shapes {
     static String[] names(Kind kind) {
         return switch (kind) {
             case SWORD -> SWORDS;
-            case AXE -> AXES;
             case ORB -> ORBS;
             case TOTEM -> TOTEMS;
             case CROSSHAIR -> CROSSHAIRS;
+            case ARMOR -> ArmorArt.names();
             case NONE -> new String[]{"Как в игре"};
         };
     }
@@ -33,9 +32,9 @@ final class Shapes {
     static int[] draw(Kind kind, int shape, int w, int h) {
         if (shape <= 0 || shape >= names(kind).length) return null;
         if (kind == Kind.CROSSHAIR) return crosshair(shape, w, h);
+        if (kind == Kind.ARMOR) return null; // броню рисует ArmorArt поверх картинки игры
         int[] pixels = switch (kind) {
             case SWORD -> sword(shape);
-            case AXE -> art(AXE_ART[shape - 1]);
             case ORB -> orb(shape);
             default -> art(TOTEM_ART[shape - 1]);
         };
@@ -94,36 +93,6 @@ final class Shapes {
         }
         return out;
     }
-
-    // ---------- Топоры: x, y, z это дерево рукояти ----------
-
-    private static final String[][] AXE_ART = {
-            { // Секира
-                    ".....AAAA.......", "...AAEEDCA..xy..", "..AEEDDDCCAxyz..", ".AEEDDDCCCBAz...",
-                    ".AEDDDCCCBAyA...", ".AEDDCCCBAzxCA..", "AEEDCCCBAzxABA..", "AEDDCCBAzx..A...",
-                    "AEDCCBAyx.......", ".ADCBAzx........", ".AECAzx.........", "..AAzx..........",
-                    "..yzx...........", ".yzx............", "xzx.............", "xx.............."},
-            { // Двойной
-                    "....AAAAA...xy..", "..AAEEDCA..xyz..", ".AEEDDDCCAxyz...", ".AEDDDCCCByzA...",
-                    "AEEDDCCCBzxBCA..", "AEDDCCCBzxCCCBA.", "AEDCCCAzxCCCCCA.", "AEDCAAzxBCCCCCBA",
-                    ".AAA.zxABCCCCBBA", "....zx..ACCCCBBA", "...zx...ABCCBBA.", "..zx.....ABBBBA.",
-                    ".zx......ABBAA..", "yzx......AAA....", "xx..............", "................"},
-            { // Клык
-                    "....AAAAAAA.....", "..AAEEEEEDDAAxy.", ".AEEDDDDDDDCCyz.", "AEEDCCCAAACCByA.",
-                    "AEDCAAA..ACBzxA.", "AEDA....AAAzxA..", "AEDA.....Ayx....", "AEA......zx.....",
-                    "AEA.....yx......", ".A.....zx.......", "......yx........", ".....zx.........",
-                    "...yzx..........", "..yzx...........", ".zzx............", ".xx............."},
-            { // Молот
-                    ".......AAA......", "......AEEDA.....", ".....AEEDDCA....", "....AEEDDCCCA...",
-                    "...AEEDDCCCCBA..", "..AEEDDCCCCBBBA.", "..ACDDCCCCBBBBA.", "...ACCCCCBBBBA..",
-                    "....ACCCBBBBA...", "....zACBBBBA....", "...zyxABBBA.....", "..zyx..AAA......",
-                    ".zyx............", "zyx.............", "yx..............", "................"},
-            { // Коса
-                    "....AAAAAAAA....", "..AAEEEEEEDDAA..", ".AEEDDDDDDDCCCA.", "AEDDAAAAAADCCBzy",
-                    "AEAA......AACzyx", "AA...........yx.", "............yx..", "...........zx...",
-                    "..........yx....", ".........yx.....", "........zx......", ".......yx.......",
-                    "......yx........", ".....zx.........", "....yx..........", "...yx..........."},
-    };
 
     // ---------- Шарики: жемчуг, снежок, око ----------
 

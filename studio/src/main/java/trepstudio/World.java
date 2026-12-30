@@ -1,6 +1,8 @@
 package trepstudio;
 
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.item.ItemStack;
 
 /** Цвет неба, облаков, воды и контура подсвеченных игроков. */
 public final class World {
@@ -53,6 +55,14 @@ public final class World {
     public static int glow(int original) {
         int chosen = color(Catalog.GLOW);
         return chosen < 0 ? original : chosen;
+    }
+
+    /** Броня без узоров отделки, если их спрятали. */
+    public static ItemStack withoutTrim(ItemStack stack) {
+        if (!Config.enabled || Config.trims || stack.get(DataComponentTypes.TRIM) == null) return stack;
+        ItemStack plain = stack.copy();
+        plain.remove(DataComponentTypes.TRIM);
+        return plain;
     }
 
     static void changed() {
