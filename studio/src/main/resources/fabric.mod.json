@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "trepstudio",
+  "version": "1.10.5",
+  "name": "TrepStudio",
+  "description": "Вид вещей, паки и редактор. Авторы чужих рисунков: trepstudio/CREDITS.md внутри мода.",
+  "environment": "client",
+  "entrypoints": { "client": ["trepstudio.TrepStudio"] },
+  "mixins": ["trepstudio.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "1.21.4",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "package": "trepstudio.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "BiomeColorsMixin",
+    "ClientWorldMixin",
+    "EntityMixin",
+    "SkyRenderingMixin",
+    "SoundSystemMixin",
+    "SpriteContentsAccessor"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}
